@@ -1,0 +1,44 @@
+{
+  "name": "@quicksilverlab/profiletrim-cli",
+  "version": "1.0.0",
+  "description": "100% local, zero-dependency CLI to calculate Klaviyo 2026 billing tier cliffs, cross-reference Shopify purchaser exports, exclude Apple MPP false opens, and generate bulk-suppression CSVs + Finance/Ops renewal worksheets.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://profiletrim.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/quicksilverlab/profiletrim-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/quicksilverlab/profiletrim-cli/issues"
+  },
+  "keywords": [
+    "klaviyo",
+    "shopify",
+    "email-marketing",
+    "ecommerce",
+    "billing",
+    "list-hygiene",
+    "suppression",
+    "cli",
+    "privacy-first"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "profiletrim": "./bin/profiletrim.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ]
+}
