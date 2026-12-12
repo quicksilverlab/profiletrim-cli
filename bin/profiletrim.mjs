@@ -14,7 +14,7 @@ import {
   toCsv
 } from "../src/index.mjs";
 
-const VERSION = "2.0.0";
+const VERSION = "2.0.1";
 
 function printHelp() {
   console.log(`profiletrim v${VERSION} — local Klaviyo tier estimate and profile review
@@ -140,7 +140,8 @@ function renderSummary(analysis, exclusions = null) {
     `Current plan cap / fee:  ${analysis.currentCap === null ? "Contracted" : formatCount(analysis.currentCap)} profiles · ${formatUsd(analysis.currentMonthlyFee)}/mo`,
     `Target plan cap / fee:   ${formatCount(analysis.targetCap)} profiles · ${formatUsd(analysis.targetMonthlyFee)}/mo`,
     `Profiles to trim:        ${formatCount(analysis.profilesToDrop)}`,
-    `Gross monthly fee drop:  ${formatUsd(analysis.monthlyDropUsd)}/mo (${formatUsd(analysis.annualizedDropUsd)}/yr)`,
+    analysis.canReachTarget !== true ? "Gross monthly fee drop:  Unverified" :
+      `Gross monthly fee drop:  ${formatUsd(analysis.monthlyDropUsd)}/mo (${formatUsd(analysis.annualizedDropUsd)}/yr)`,
     `Target monthly send cap: ${analysis.sendLimit === null ? "Unknown, check contract" : formatCount(analysis.sendLimit)}${analysis.plannedMonthlySends !== null ? ` (planned: ${formatCount(analysis.plannedMonthlySends)})` : ""}`,
     `Verdict:                 ${analysis.verdict} — ${decisionText(analysis)}`
   ];

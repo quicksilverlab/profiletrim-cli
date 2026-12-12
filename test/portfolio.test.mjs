@@ -106,7 +106,7 @@ test("comparable invoice changes stay separate from the forecast and incremental
   for (const [bill, expected] of [[72000,5100],[73500,3600],[79000,-1900],[80000,-2900]]) {
     const row = review({new_bill_cents:bill,comparable_bill:true,meter_age_hours:48,hours_to_renew:0});
     assert.equal(row.decision, "Reconciled");
-    assert.equal(row.net_if_lower_cents, 5100);
+    assert.equal(row.net_if_lower_cents, null);
     assert.equal(row.observed_bill_delta_cents, 79000-bill);
     assert.equal(row.observed_net_change_cents, expected);
     assert.equal(row.incremental_vs_baseline_cents, null);
@@ -182,4 +182,53 @@ test("repeated JSON fields cannot overwrite a free alternative", () => {
   assert.notEqual(out.status,0);
   assert.equal(out.stdout,"");
   assert.match(out.stderr,/Duplicate/);
+});
+
+test("hold contradictory forecasts even below the allowance and preserve observed invoices", () => {
+  for (const used of [1, 421000, 500000, 500001]) {
+    const r = review({sends_observed:used, sends_projected:used-1, baseline_checked:true, without_service_cents:79000});
+    assert.deepEqual([r.decision,r.net_if_lower_cents,r.projected_vs_baseline_cents],["Hold",null,null]);
+    assert.match(r.reason,/sends/i);
+  }
+  assert.equal(review({sends_projected:382000}).decision,"Review");
+  const actual = review({sends_projected:0,comparable_bill:true,new_bill_cents:72000});
+  assert.equal(actual.decision,"Reconciled");
+  assert.equal(actual.observed_net_change_cents,5100);
+  assert.equal(actual.net_if_lower_cents,null);
+  const rise = review({new_bill_cents:80000,fee_cents:1903,comparable_bill:true});
+  assert.equal(rise.observed_net_change_cents,-2903);
+  assert.equal(rise.net_if_lower_cents,null);
+  assert.doesNotMatch(formatPortfolio([rise], false), /50\.97/);
+});
+
+test("do not credit an inflated alternative before or after invoicing", () => {
+  for (const other of [79001,90000,Number.MAX_SAFE_INTEGER]) {
+    const comparison = {baseline_checked:true,without_service_cents:other};
+    const proposed = review(comparison);
+    assert.deepEqual([proposed.decision,proposed.projected_vs_baseline_cents],["Hold",null]);
+    const actual = review({...comparison,comparable_bill:true,new_bill_cents:72000});
+    assert.equal(actual.observed_bill_delta_cents,7000);
+    assert.equal(actual.observed_net_change_cents,5100);
+    assert.equal(actual.incremental_vs_baseline_cents,null);
+  }
+  const paid = {comparable_bill:true,new_bill_cents:73000,baseline_checked:true,without_service_cents:73000};
+  assert.equal(review({...paid,same_result_free:true}).incremental_vs_baseline_cents,null);
+  assert.equal(review({...paid,lower_cents:73000,same_result_free:true}).incremental_vs_baseline_cents,-1900);
+});
+
+test("an infeasible proposal never gives finance a positive comparison", () => {
+  const best = {baseline_checked:true,without_service_cents:79000};
+  for (const change of [{sends_projected:500001},{same_result_free:null},{meter_age_hours:25},
+    {eligible_documented:244},{hours_to_renew:72},{coverage_checked:false},{new_profiles_buffer:116},
+    {downgrade_path_checked:false},{active:49000}]) {
+    const row = review({...best,...change});
+    assert.equal(row.decision, change.active ? "No sale" : "Hold");
+    assert.equal(row.projected_vs_baseline_cents,null);
+    assert.equal(row.net_if_lower_cents,null);
+  }
+  for (const change of [{same_result_free:null},{same_result_free:1},{downgrade_path_checked:false}]) {
+    const row = review({...best,...change,comparable_bill:true,new_bill_cents:72000});
+    assert.equal(row.observed_net_change_cents,5100);
+    assert.equal(row.incremental_vs_baseline_cents,null);
+  }
 });

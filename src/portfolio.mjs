@@ -51,8 +51,6 @@ function reviewFamily(r, duplicate) {
   values.buffered_gap = Math.max(0, projected - r.lower_cap);
   values.candidate_cushion = r.eligible_documented - values.buffered_gap;
   values.send_headroom = r.lower_send_cap - Math.max(r.sends_observed, r.sends_projected);
-  values.net_if_lower_cents = conditionalAmount;
-
   // A bill comparison can be valid even when a new forecast would be stale.
   if (r.new_bill_cents != null || r.comparable_bill === true) {
     if (!whole(r.new_bill_cents) || r.comparable_bill !== true) {
@@ -60,10 +58,16 @@ function reviewFamily(r, duplicate) {
     }
     const delta = r.current_cents - r.new_bill_cents;
     if (!Number.isSafeInteger(delta - r.fee_cents)) return hold("Check invoice amounts and fee.");
+    // The fee now belongs to the actual bill. Never reuse it in a proposal.
     values.observed_bill_delta_cents = delta;
     values.observed_net_change_cents = delta - r.fee_cents;
-    if (r.baseline_checked === true && whole(r.without_service_cents)) {
-      if (r.same_result_free === true && r.without_service_cents !== r.new_bill_cents) {
+    if (r.baseline_checked === true && whole(r.without_service_cents) &&
+        r.downgrade_path_checked === true && typeof r.same_result_free === "boolean") {
+      if (r.without_service_cents > r.current_cents) {
+        return finish("Reconciled", "The alternative costs more than staying put. Recheck the comparison.");
+      }
+      if (r.same_result_free === true && (r.without_service_cents !== r.new_bill_cents ||
+          r.without_service_cents !== r.lower_cents)) {
         return finish("Reconciled", "Recheck the baseline. The free route and the documented alternative disagree.");
       }
       const incremental = r.without_service_cents - r.new_bill_cents - r.fee_cents;
@@ -74,32 +78,42 @@ function reviewFamily(r, duplicate) {
       : "Compare with the documented alternative. Check retention impact and staff time separately.");
   }
 
+  // Keep the historical bill comparison independent of an outdated forecast.
+  if (r.sends_projected < r.sends_observed) {
+    return hold(values.send_headroom < 0 ? "Observed sends exceed the lower plan allowance."
+      : "Include sends already made in the full-cycle forecast.");
+  }
   if (r.comparable_bill != null && typeof r.comparable_bill !== "boolean") return hold("Confirm whether a comparable bill exists.");
   if ((r.baseline_checked != null && typeof r.baseline_checked !== "boolean") ||
       (r.baseline_checked === true && !whole(r.without_service_cents))) {
     return hold("Confirm the no-service baseline.");
   }
-  if (r.baseline_checked === true) {
-    // Keep this projection separate from the observed invoice comparison above.
-    if (r.same_result_free === true && r.without_service_cents !== r.lower_cents) {
-      return finish("No sale", "Recheck the baseline. The free route and the documented alternative disagree.");
-    }
-    const projectedDelta = r.without_service_cents - r.lower_cents - r.fee_cents;
-    if (!Number.isSafeInteger(projectedDelta)) return hold("Check the range of counts and charges.");
-    values.projected_vs_baseline_cents = projectedDelta;
-    if (projectedDelta <= 0) return finish("No sale", "The lower quote and fee do not beat the documented alternative.");
-  }
+  // Withhold projections until a lower plan is feasible.
   if (r.meter_age_hours > 24) return hold("Refresh the billing meter.");
   if (values.send_headroom < 0) return hold("Send volume exceeds the lower plan allowance.");
-  if (r.same_result_free === true || values.buffered_gap === 0) {
-    return finish("No sale", "Use the native route and check the next bill.");
-  }
-  if (conditionalAmount <= 0) return finish("No sale", "The fee consumes the price difference.");
-  if (r.same_result_free !== false || r.downgrade_path_checked !== true) return hold("Check the free alternative and downgrade path.");
-  if (r.coverage_checked !== true) return hold("Verify history, exclusions and consent coverage.");
   if (r.hours_to_renew <= 72) return hold("Too close to renewal. Revisit next cycle.");
+  if (typeof r.same_result_free !== "boolean" || r.downgrade_path_checked !== true)
+    return hold("Check the free alternative and downgrade path.");
+  if (r.coverage_checked !== true) return hold("Verify history, exclusions and consent coverage.");
   if (values.buffered_gap > maxBatch) return hold("Growth-adjusted gap exceeds the 300-profile pilot limit.");
   if (values.candidate_cushion < 0) return hold("Documented candidates fall short after growth.");
+  if (r.baseline_checked === true) {
+    if (r.without_service_cents > r.current_cents)
+      return hold("The alternative costs more than staying put. Check the cheapest comparable terms.");
+    if (r.same_result_free && r.without_service_cents !== r.lower_cents)
+      return finish("No sale", "Recheck the baseline. The free route and the documented alternative disagree.");
+    if (values.buffered_gap > 0) {
+      const projectedDelta = r.without_service_cents - r.lower_cents - r.fee_cents;
+      if (!Number.isSafeInteger(projectedDelta)) return hold("Check the range of counts and charges.");
+      values.projected_vs_baseline_cents = projectedDelta;
+    }
+  }
+  if (values.buffered_gap === 0 || r.same_result_free)
+    return finish("No sale", "Use the native route and check the next bill.");
+  values.net_if_lower_cents = conditionalAmount;
+  if (conditionalAmount <= 0) return finish("No sale", "The fee consumes the price difference.");
+  if (values.projected_vs_baseline_cents !== null && values.projected_vs_baseline_cents <= 0)
+    return finish("No sale", "The lower quote and fee do not beat the documented alternative.");
   return finish("Review", "Check lost contribution and staff cost with the billing owner. Verify the next bill.");
 }
 

@@ -2,11 +2,13 @@
 
 Estimate a Klaviyo email tier change and prepare a shortlist for manual review. The CLI works offline with Node.js 18 or newer. It makes no requests, changes no profiles and has no runtime dependencies.
 
-**Taking a quote into a renewal meeting?** [Try a worked example](examples/agency-renewal.md) or [download the free, one-page worksheet](https://raw.githubusercontent.com/quicksilverlab/profiletrim-cli/main/examples/renewal.xlsx). The sheet runs locally in a spreadsheet app without Node. It compares the offer with the best price your team can get on its own and checks the next bill. The worksheet is a separate download from the CLI release below.
+**Taking a quote into a renewal meeting?** [Try a worked example](examples/agency-renewal.md) or [download the free, one-page worksheet](https://raw.githubusercontent.com/quicksilverlab/profiletrim-cli/main/examples/renewal.xlsx). The sheet runs locally in a spreadsheet app without Node. It compares the offer with the best price your team can get on its own and checks the next bill. The source on this branch includes the worksheet and a reproducible check.
 
 **For US agencies reviewing multiple monthly accounts** · Try the next renewal in order. Record your original plan first. If you choose to share feedback with [the makers](mailto:hello@profiletrim.com), tell us only the decision category, whether your plan changed, minutes spent and whether you used it again. Keep the worksheet, names, prices, records and account details private. Email reveals your sender address. No signup or paid service is required.
 
-Download and extract the [v2.0.0 source archive](https://github.com/quicksilverlab/profiletrim-cli/releases/tag/v2.0.0). Run the sample from the extracted directory. No installation, account, API key or customer data is needed.
+Download and extract the [current source](https://github.com/quicksilverlab/profiletrim-cli/archive/refs/heads/main.zip). Check that `node ./bin/profiletrim.mjs --version` reports `2.0.1` or later. Run the sample from the extracted directory. No installation, account, API key or customer data is needed.
+
+**If you used 2.0.0**, rerun any check where observed sends exceeded the forecast, the alternative cost more than staying put, or an invoice and a proposal appeared together. Those cases could show an unsupported benefit.
 
 ## Review the next ten renewals
 
@@ -36,13 +38,13 @@ Use a JSON array with the fields below. All counts, hours and USD cents must be 
 | `family` | Anonymous uppercase letter, optionally followed by up to three digits. Repeated labels put every copy on hold. Different labels for the same family cannot be detected. |
 | `active`, `current_cap`, `lower_cap` | Latest billable count, current profile limit and quoted lower limit. |
 | `new_profiles_buffer`, `eligible_documented` | Conservative growth estimate through renewal and count reviewed for eligibility. |
-| `sends_observed`, `sends_projected`, `lower_send_cap` | Sends used, full-cycle forecast and quoted allowance. The higher usage must fit. |
+| `sends_observed`, `sends_projected`, `lower_send_cap` | Sends used, full-cycle forecast and quoted allowance. Use one cycle. The forecast must include the sends already made and fit a positive allowance. |
 | `current_cents`, `lower_cents`, `fee_cents` | Same billing component and period, current charge, lower quote and proposed or actual service charge. |
 | `meter_age_hours`, `hours_to_renew` | Age of the reading, rounded up, and time remaining, rounded down. |
 | `contract_checked`, `coverage_checked`, `downgrade_path_checked` | Set each to true only after verifying the contract, candidate history and consent exclusions, and how the lower tier would take effect. |
 | `same_result_free` | Set true if an existing tool or process can achieve the same outcome free. Use null if uncertain. |
 | `new_bill_cents`, `comparable_bill` | Leave null and false until the next bill is available. Verify period, rates, plan components, taxes and credits before marking it comparable. |
-| `without_service_cents`, `baseline_checked` | Optional documented no-service cost and confirmation. Exclude the service charge from this figure. Missing evidence leaves the comparison blank. |
+| `without_service_cents`, `baseline_checked` | Optional documented cost of the best comparable alternative, excluding the service fee. Include staying put. Missing evidence leaves the comparison blank. |
 
 Any extra field or unrecognized label rejects the entire file. Do not include names, account IDs, credentials, individual profiles, raw invoices or notes. The CLI cannot verify that the counts or flags are truthful.
 
@@ -50,8 +52,8 @@ Any extra field or unrecognized label rejects the entire file. Do not include na
 
 - **Hold** when data is missing, the meter is over 24 hours old, sends exceed the allowance, fewer candidates qualify than needed, the buffered gap exceeds 300 profiles or renewal is 72 hours away or closer. The timing rule is a conservative screen. More time does not guarantee a billing change.
 - **No sale** when the owner can achieve the same outcome free, there is no buffered gap or the fee consumes the price difference. A documented alternative costing at most the lower quote plus the fee also rules out a sale. Marking a baseline as checked without a valid amount puts the proposal on hold.
-- **Review** means a billing owner should check the trade-off. Decline if staff cost and lost contribution would consume the benefit. The command never authorizes or performs a plan change or profile suppression.
-- **Reconciled** compares a supplied, checked invoice independently of the planning screen. Use the actual service fee in this step. No value is annualized.
+- **Review** means a billing owner should check the trade-off. Decline if staff cost and lost contribution would consume the benefit. The CLI leaves those costs for the owner. Use the worksheet to include them. Review can appear without a checked alternative and never authorizes a plan change or profile suppression.
+- **Reconciled** compares a supplied, checked invoice independently of the planning screen. Use the actual service fee in this step. The proposal columns stay blank. A comparison against doing it yourself also requires a checked baseline, downgrade path and free option. No value is annualized.
 
 ### Separate a smaller bill from value added
 
@@ -77,7 +79,7 @@ node ./bin/profiletrim.mjs tier \
 
 With the built-in reference prices, a move from 55,000 to 50,000 profiles would reduce the fee by \$70 per month. At 52,400 active profiles, that move requires 2,400 eligible profiles. With 300 candidates, the verdict is `INSUFFICIENT_CANDIDATES`. The remaining gap is 2,100.
 
-Supply actual contract terms through `--current-plan-cap`, `--current-fee`, `--target-cap`, `--target-fee` and `--target-send-limit`. The reference model assumes 500 sends on the free tier and 10 times the profile cap on listed paid tiers. A custom tier outside the table needs its own send allowance. The CLI checks the larger of the full-month forecast and optional `--used-sends`.
+Supply actual contract terms through `--current-plan-cap`, `--current-fee`, `--target-cap`, `--target-fee` and `--target-send-limit`. The reference model assumes 500 sends on the free tier and 10 times the profile cap on listed paid tiers. A custom tier outside the table needs its own send allowance. Include all sends for the same cycle in the forecast. If `--used-sends` exceeds that forecast, the CLI returns `FORECAST_CONFLICT` unless the overage already establishes `SEND_CAPPED`. A missing observed count means the forecast has no independent usage check. A zero quoted allowance is invalid.
 
 Missing forecasts, candidate counts or send allowances keep a potential move under review. Exceeding the send allowance blocks the move. A positive result means the figures merit review. Confirm the plan terms, renewal date and exclusions before changing anything in Klaviyo.
 
@@ -120,7 +122,7 @@ console.log(result.profilesToDrop, result.canReachTarget, result.verdict);
 // 2400 false INSUFFICIENT_CANDIDATES
 ```
 
-Consumers should treat `canReachTarget` as a three-state value. It is true only when the target fits the supplied send and profile constraints. It is false when either fails and null when evidence is missing. `hasEnoughCandidates` describes profile coverage alone. `READY_FOR_REVIEW` replaces `DROP_NOW`. Review the returned `exclusions.needsReview` and `exclusions.reviewReasons` before using any candidate data.
+Consumers should treat `canReachTarget` as a three-state value. It is true only when the target fits the supplied send and profile constraints. It is false when either constraint fails and null when evidence is missing or contradictory. The single-tier check omits future growth, time to renewal and the cost of the best alternative. Use the portfolio and worksheet for those questions. The raw fee difference fields describe rate arithmetic even if a proposal cannot proceed. `hasEnoughCandidates` describes profile coverage alone. `READY_FOR_REVIEW` replaces `DROP_NOW`. Review the returned `exclusions.needsReview` and `exclusions.reviewReasons` before using any candidate data.
 
 ### Migrating from version 1
 

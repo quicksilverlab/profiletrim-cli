@@ -300,3 +300,25 @@ test("audit output keeps private labels out of JSON and writes only new private 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an incomplete full-cycle forecast cannot establish headroom or unlock a fee estimate", () => {
+  const full = {activeProfiles: 10300, currentPlanCap: 11000, targetCap: 10000,
+    currentMonthlyFee: 230, targetMonthlyFee: 180, targetSendLimit: 100000,
+    candidateSuppressCount: 300, plannedMonthlySends: 95000};
+  for (const [sent, planned, verdict, allowed] of [
+    [95000,95000,"READY_FOR_REVIEW",true], [95001,95000,"FORECAST_CONFLICT",null],
+    [1,0,"FORECAST_CONFLICT",null], [100000,100000,"READY_FOR_REVIEW",true],
+    [100001,95000,"SEND_CAPPED",false], [95000,104000,"SEND_CAPPED",false],
+  ]) {
+    const row = analyzeTierGap({...full, usedMonthlySends:sent, plannedMonthlySends:planned});
+    assert.deepEqual([row.verdict,row.canReachTarget,row.sendCapSafe],[verdict,allowed,allowed]);
+    const md = buildRenewalWorksheetMarkdown(row);
+    if (!allowed) assert.doesNotMatch(md,/Within limit|Potential gross fee drop|sends of headroom/);
+    if (verdict === "FORECAST_CONFLICT") assert.match(md,/Hold.*already made/);
+  }
+  assert.throws(() => analyzeTierGap({...full,currentPlanCap:10299}), /current plan cap/);
+  assert.throws(() => analyzeTierGap({...full,usedMonthlySends:0,plannedMonthlySends:0,targetSendLimit:0}), /positive target send allowance/);
+  const fits = analyzeTierGap({...full,activeProfiles:9900,usedMonthlySends:96000});
+  assert.equal(fits.verdict, "FORECAST_CONFLICT");
+  assert.doesNotMatch(decisionText(fits), /already fits/);
+});

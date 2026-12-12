@@ -88,16 +88,22 @@ export function analyzeTierGap({
   const cents = Math.max(0, Math.round(current * 100) - Math.round(fee * 100));
   const used = optionalNumber(usedMonthlySends, "sends already used");
   const explicitLimit = optionalNumber(targetSendLimit, "target send allowance");
+  if (explicitLimit === 0) throw new RangeError("Enter a positive target send allowance.");
   const isFree = target === 250 && fee === 0;
   if (isFree && explicitLimit !== null && explicitLimit !== 500) throw new RangeError("The reference free tier allows 500 sends.");
   // A custom tier has no known send allowance. A forecast cannot undo sends already used.
   const sendLimit = explicitLimit ?? (isFree ? 500 : targetRate == null ? null : target * 10);
   const required = Math.max(used ?? 0, planned ?? 0);
-  const safe = sendLimit === null ? null : required > sendLimit ? false : planned === null ? null : true;
+  // Observed sends must already be in this cycle's forecast. A known
+  // overage is conclusive even if the forecast is also inconsistent.
+  const conflict = planned !== null && used !== null && planned < used;
+  const safe = sendLimit !== null && required > sendLimit ? false
+    : sendLimit === null || planned === null || conflict ? null : true;
   const enough = gap === 0 || (candidates === null ? null : candidates >= gap);
   const canReachTarget = safe === false || enough === false ? false : safe === true && enough === true ? true : null;
   let verdict;
   if (safe === false) verdict = "SEND_CAPPED";
+  else if (conflict) verdict = "FORECAST_CONFLICT";
   else if (currentCap === 250 && current === 0 && gap === 0) verdict = "ALREADY_AT_FLOOR";
   else if (gap === 0) verdict = "REVIEW_PLAN";
   else if (enough === false) verdict = "INSUFFICIENT_CANDIDATES";
@@ -120,6 +126,7 @@ export function decisionText(a) {
     const excess = required - a.sendLimit;
     return `Hold. ${formatCount(excess)} ${excess === 1 ? "send" : "sends"} over the target limit.`;
   }
+  if (a.verdict === "FORECAST_CONFLICT") return "Hold. The forecast omits sends already made. Check the billing cycle and include all sends.";
   if (a.verdict === "ALREADY_AT_FLOOR") return "Already at the free tier in this model. Verify usage in Billing.";
   if (!a.profilesToDrop) return "Your count already fits. Check the send allowance and rate in Billing.";
   if (a.hasEnoughCandidates === false) {
@@ -362,7 +369,7 @@ export function auditProfilesCsv(
 
 export function buildRenewalWorksheetMarkdown(a, context = {}) {
   const n = formatCount, usd = formatUsd, m = a.renewalMilestones;
-  const sendCheck = a.sendLimit === null ? "Confirm contract" : a.withinPlanSendLimit === null ? "Pending forecast" : a.withinPlanSendLimit ? "Within limit" : "Over limit";
+  const sendCheck = a.verdict === "FORECAST_CONFLICT" ? "Inconsistent forecast" : a.sendLimit === null ? "Confirm contract" : a.withinPlanSendLimit === null ? "Pending forecast" : a.withinPlanSendLimit ? "Within limit" : "Over limit";
   const source = context.sourceLabel || "Local CSV + CLI analysis (zero data uploaded)";
   const lines = [
     "# ProfileTrim · Finance + Ops Renewal Worksheet", "",
@@ -371,7 +378,8 @@ export function buildRenewalWorksheetMarkdown(a, context = {}) {
     `| Profile cap | ${a.currentCap === null ? "Contracted" : n(a.currentCap)} | ${n(a.targetCap)} |`,
     `| Monthly fee | ${usd(a.currentMonthlyFee)} | ${usd(a.targetMonthlyFee)} |`, "",
     `**${n(a.activeProfiles)} active profiles. ${n(a.profilesToDrop)} profiles to trim to reach the target.**`,
-    `Potential gross fee drop: ${usd(a.monthlyDropUsd)}/mo (${usd(a.annualizedDropUsd)}/yr at the same rate).`,
+    a.canReachTarget !== true ? "Fee reduction unverified. Check the candidate count and send allowance." :
+      `Potential gross fee drop: ${usd(a.monthlyDropUsd)}/mo (${usd(a.annualizedDropUsd)}/yr at the same rate).`,
     `Planned monthly sends: ${a.plannedMonthlySends === null ? "Unknown" : n(a.plannedMonthlySends)}. Already used: ${a.usedMonthlySends == null ? "Unknown" : n(a.usedMonthlySends)}. Target limit: ${a.sendLimit === null ? "Unknown" : n(a.sendLimit)}. ${sendCheck}.`,
     `Eligible candidates after exclusions: ${a.candidateSuppressCount === null ? "To be reviewed" : n(a.candidateSuppressCount)}.`,
     decisionText(a), "This is a planning estimate. Confirm actual profile counts, exclusions, rates and send limits before making changes.", ""
