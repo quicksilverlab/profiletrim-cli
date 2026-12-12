@@ -2,6 +2,10 @@
 
 Estimate a Klaviyo email tier change and prepare a shortlist for manual review. The CLI works offline with Node.js 18 or newer. It makes no requests, changes no profiles and has no runtime dependencies.
 
+**Taking a quote into a renewal meeting?** [Try a worked example](examples/agency-renewal.md) or [download the free, one-page worksheet](https://raw.githubusercontent.com/quicksilverlab/profiletrim-cli/main/examples/renewal.xlsx). The sheet runs locally in a spreadsheet app without Node. It compares the offer with the best price your team can get on its own and checks the next bill. The worksheet is a separate download from the CLI release below.
+
+**For US agencies reviewing multiple monthly accounts** · Try the next renewal in order. Record your original plan first. If you choose to share feedback with [the makers](mailto:hello@profiletrim.com), tell us only the decision category, whether your plan changed, minutes spent and whether you used it again. Keep the worksheet, names, prices, records and account details private. Email reveals your sender address. No signup or paid service is required.
+
 Download and extract the [v2.0.0 source archive](https://github.com/quicksilverlab/profiletrim-cli/releases/tag/v2.0.0). Run the sample from the extracted directory. No installation, account, API key or customer data is needed.
 
 ## Review the next ten renewals
