@@ -16,21 +16,21 @@ export const KLAVIYO_TIERS = [
 export const ALL_TIERS = [[250, 0], ...KLAVIYO_TIERS];
 
 export const SAMPLE_PROFILES_CSV = [
-  "Email,Profile Created On,Last Open,Last Click,Email Suppression,Tags",
-  "active.buyer@example.com,2025-04-12,2025-05-01,,false,",
-  'vip.member@example.com,2024-09-01,2024-10-01,,false,"VIP, Early Access"',
-  "new.signup@example.com,2026-12-01,,,false,",
-  "recent.clicker@example.com,2025-01-10,2026-11-18,2026-11-18,false,",
-  "apple.mpp.ghost@example.com,2024-06-15,2026-11-25,,false,",
-  "truly.dormant.1@example.com,2024-03-10,2025-01-12,,false,",
-  "truly.dormant.2@example.com,2024-08-22,,,false,",
-  "already.suppressed@example.com,2024-01-05,,,UNSUBSCRIBED,"
+  "Email,Profile Created On,Last Open,Last Click,Email Suppression,Tags,VIP,Order Count,Last Order Date",
+  "active.buyer@example.com,2025-04-12,2025-05-01,2025-05-01,false,,false,1,2026-11-10",
+  'vip.member@example.com,2024-09-01,2024-10-01,2024-10-01,false,"VIP, Early Access",true,0,',
+  "new.signup@example.com,2026-12-01,,,false,,false,0,",
+  "recent.clicker@example.com,2025-01-10,2026-11-18,2026-11-18,false,,false,0,",
+  "apple.mpp.ghost@example.com,2024-06-15,2026-11-25,2024-11-25,false,,false,0,",
+  "truly.dormant.1@example.com,2024-03-10,2025-01-12,2025-01-12,false,,false,1,2025-02-01",
+  "missing.history@example.com,2024-08-22,,,false,,false,0,",
+  "already.suppressed@example.com,2024-01-05,,,UNSUBSCRIBED,,false,0,"
 ].join("\n") + "\n";
 
 export const SAMPLE_ORDERS_CSV = [
   "Name,Email,Financial Status,Paid at,Total",
   "#1041,active.buyer@example.com,paid,2026-11-10T14:22:00Z,148.00",
-  "#1042,truly.dormant.2@example.com,refunded,2026-11-12T09:10:00Z,64.00",
+  "#1042,missing.history@example.com,refunded,2026-11-12T09:10:00Z,64.00",
   "#1043,truly.dormant.1@example.com,paid,2025-02-01T11:00:00Z,89.00"
 ].join("\n") + "\n";
 
@@ -60,12 +60,15 @@ function milestones(iso) {
 }
 
 export function analyzeTierGap({
-  activeProfiles, currentMonthlyFee, targetCap, targetMonthlyFee,
-  plannedMonthlySends, candidateSuppressCount, renewalDateIso, currentPlanCap
+  activeProfiles, currentMonthlyFee, targetCap, targetMonthlyFee, plannedMonthlySends,
+  candidateSuppressCount, renewalDateIso, currentPlanCap, usedMonthlySends, targetSendLimit
 }) {
   const active = optionalNumber(activeProfiles, "active profile count");
   if (active === null) throw new RangeError("Enter your active profile count.");
   const observedCap = optionalNumber(currentPlanCap, "current plan cap");
+  if (observedCap !== null && (observedCap === 0 || observedCap < active)) {
+    throw new RangeError("Confirm the active profile count and current plan cap.");
+  }
   const currentCap = observedCap ?? ALL_TIERS.find(([cap]) => active <= cap)?.[0] ?? null;
   const currentRate = ALL_TIERS.find(([cap]) => cap === currentCap)?.[1];
   const next = ALL_TIERS.filter(([cap]) => cap < (currentCap ?? Infinity)).at(-1);
@@ -80,64 +83,89 @@ export function analyzeTierGap({
   if (fee == null) throw new RangeError("Enter the monthly fee for your custom target (--target-fee).");
   const planned = optionalNumber(plannedMonthlySends, "planned monthly send count");
   const candidates = optionalNumber(candidateSuppressCount, "eligible candidate count");
+  if (candidates !== null && candidates > active) throw new RangeError("Eligible candidates exceed the active profile count.");
   const gap = Math.max(0, active - target);
   const cents = Math.max(0, Math.round(current * 100) - Math.round(fee * 100));
-  const sendLimit = target === 250 && fee === 0 ? 500 : target * 10;
-  const safe = planned === null ? null : planned <= sendLimit;
-  let verdict = "DROP_NOW";
-  if (currentCap === 250 && current === 0 && gap === 0) verdict = "ALREADY_AT_FLOOR";
-  else if (safe === false) verdict = "SEND_CAPPED";
-  else if (cents <= 1900 || gap === 0) verdict = "DIY_BETTER";
+  const used = optionalNumber(usedMonthlySends, "sends already used");
+  const explicitLimit = optionalNumber(targetSendLimit, "target send allowance");
+  const isFree = target === 250 && fee === 0;
+  if (isFree && explicitLimit !== null && explicitLimit !== 500) throw new RangeError("The reference free tier allows 500 sends.");
+  // A custom tier has no known send allowance. A forecast cannot undo sends already used.
+  const sendLimit = explicitLimit ?? (isFree ? 500 : targetRate == null ? null : target * 10);
+  const required = Math.max(used ?? 0, planned ?? 0);
+  const safe = sendLimit === null ? null : required > sendLimit ? false : planned === null ? null : true;
+  const enough = gap === 0 || (candidates === null ? null : candidates >= gap);
+  const canReachTarget = safe === false || enough === false ? false : safe === true && enough === true ? true : null;
+  let verdict;
+  if (safe === false) verdict = "SEND_CAPPED";
+  else if (currentCap === 250 && current === 0 && gap === 0) verdict = "ALREADY_AT_FLOOR";
+  else if (gap === 0) verdict = "REVIEW_PLAN";
+  else if (enough === false) verdict = "INSUFFICIENT_CANDIDATES";
+  else if (canReachTarget === null) verdict = "REVIEW_INPUTS";
+  else if (cents === 0) verdict = "NO_SAVINGS";
+  else if (cents <= 1900) verdict = "DIY_BETTER";
+  else verdict = "READY_FOR_REVIEW";
   return {
     activeProfiles: active, currentCap, currentMonthlyFee: current, targetCap: target, targetMonthlyFee: fee,
-    profilesToDrop: gap, monthlyDropUsd: cents / 100, annualizedDropUsd: (cents * 12) / 100,
-    plannedMonthlySends: planned, sendLimit, sendCapSafe: planned === null ? null : planned <= target * 10,
-    withinPlanSendLimit: safe, candidateSuppressCount: candidates,
-    canReachTarget: candidates === null ? null : candidates >= gap,
+    profilesToDrop: gap, monthlyDropUsd: cents / 100, annualizedDropUsd: cents * 12 / 100,
+    plannedMonthlySends: planned, usedMonthlySends: used, sendLimit, sendCapSafe: safe,
+    withinPlanSendLimit: safe, candidateSuppressCount: candidates, hasEnoughCandidates: enough, canReachTarget,
     renewalDateIso: renewalDateIso || null, renewalMilestones: milestones(renewalDateIso), verdict
   };
 }
 
 export function decisionText(a) {
+  const required = Math.max(a.usedMonthlySends ?? 0, a.plannedMonthlySends ?? 0);
   if (a.withinPlanSendLimit === false) {
-    const excess = a.plannedMonthlySends - a.sendLimit;
-    return `Send-capped: ${formatCount(excess)} ${excess === 1 ? "send" : "sends"} over the target monthly limit (${formatCount(a.sendLimit)}).`;
+    const excess = required - a.sendLimit;
+    return `Hold. ${formatCount(excess)} ${excess === 1 ? "send" : "sends"} over the target limit.`;
   }
-  if (a.verdict === "ALREADY_AT_FLOOR") return "Already on the free tier (250 profiles / 500 sends). Stay put.";
-  if (!a.profilesToDrop) return "Your active count already fits the target tier. Review your plan in Klaviyo Billing.";
-  if (a.verdict === "DIY_BETTER") return "Keep it DIY: gross monthly fee drop is $19/mo or less.";
-  if (a.canReachTarget === false) return "Eligible candidates after safety exclusions fall short of the target tier.";
-  if (a.withinPlanSendLimit === null) return "Pass --sends <n> to verify monthly send headroom on the target tier.";
-  return `${formatCount(a.sendLimit - a.plannedMonthlySends)} sends of monthly headroom on the target tier.`;
+  if (a.verdict === "ALREADY_AT_FLOOR") return "Already at the free tier in this model. Verify usage in Billing.";
+  if (!a.profilesToDrop) return "Your count already fits. Check the send allowance and rate in Billing.";
+  if (a.hasEnoughCandidates === false) {
+    return `Hold. ${formatCount(a.profilesToDrop - a.candidateSuppressCount)} more eligible profiles needed.`;
+  }
+  if (a.sendLimit === null) return "Custom plan. Confirm the target send allowance in Billing.";
+  if (a.plannedMonthlySends === null) return "Enter planned sends to check the target limit.";
+  if (a.candidateSuppressCount === null) return "Check eligible profiles after exclusions before changing tiers.";
+  if (a.verdict === "NO_SAVINGS") return "Hold. The target monthly fee saves nothing.";
+  if (a.verdict === "DIY_BETTER") return "Review manually. Gross savings are $19/mo or less.";
+  return `${formatCount(a.sendLimit - required)} sends of headroom. Verify fees, exclusions and limits in Billing.`;
 }
 
 export function parseCsv(text) {
   const input = String(text || "").replace(/^\uFEFF/, "");
+  if (/[\0\uFFFD]/.test(input)) throw new Error("Export the CSV as UTF-8.");
   const rows = [];
-  let row = [], field = "", inQuotes = false;
+  let row = [], field = "", inQuotes = false, closed = false;
+  const finish = () => { row.push(field); field = ""; closed = false; };
   for (let i = 0; i < input.length; i++) {
     const ch = input[i];
     if (inQuotes) {
-      if (ch === '"') {
-        if (input[i + 1] === '"') { field += '"'; i++; }
-        else inQuotes = false;
-      } else field += ch;
-    } else if (ch === '"') inQuotes = true;
-    else if (ch === ",") { row.push(field); field = ""; }
-    else if (ch === "\r") { if (input[i + 1] === "\n") i++; row.push(field); rows.push(row); row = []; field = ""; }
-    else if (ch === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
+      if (ch !== '"') field += ch;
+      else if (input[i + 1] === '"') { field += '"'; i++; }
+      else { inQuotes = false; closed = true; }
+    } else if (ch === ",") finish();
+    else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && input[i + 1] === "\n") i++;
+      finish();
+      if (row.length !== 1 || row[0].trim()) rows.push(row);
+      row = [];
+    } else if (ch === '"' && !field && !closed) inQuotes = true;
+    else if (ch === '"' || closed) throw new Error("Invalid CSV quoting.");
     else field += ch;
   }
-  if (field.length > 0 || row.length > 0) { row.push(field); rows.push(row); }
+  if (inQuotes) throw new Error("Unclosed CSV quote.");
+  if (field.length || row.length || closed) { finish(); rows.push(row); }
   if (!rows.length) return { headers: [], records: [] };
   const headers = rows[0].map((h) => h.trim());
+  const keys = headers.map(normKey);
+  if (new Set(keys).size !== keys.length) throw new Error("Duplicate CSV column. Keep one unambiguous column per field.");
   const records = [];
   for (let r = 1; r < rows.length; r++) {
     const cols = rows[r];
-    if (cols.length === 1 && cols[0].trim() === "") continue;
-    const obj = {};
-    for (let c = 0; c < headers.length; c++) obj[headers[c]] = (cols[c] ?? "").trim();
-    records.push(obj);
+    if (cols.length !== headers.length) throw new Error("Unexpected column count in CSV record " + (r + 1) + ".");
+    records.push(Object.fromEntries(headers.map((h, i) => [h, cols[i].trim()])));
   }
   return { headers, records };
 }
@@ -152,39 +180,64 @@ export function toCsv(headers, rows) {
 }
 
 const normKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-const buildKeyMap = (headers) => new Map(headers.map((h) => [normKey(h), h]));
-function pickField(record, keyMap, candidates) {
-  for (const c of candidates) {
-    const k = keyMap.get(c);
-    if (k !== undefined && record[k] !== undefined && record[k] !== "") return record[k];
-  }
-  return "";
+const DAY = 86400000;
+const DEFAULT_TAGS = ["vip", "wholesale", "staff", "employee", "ambassador"];
+const EMAIL_ALIASES = ["email", "emailaddress", "profileemail", "customeremail", "customeremailaddress"];
+
+// Ambiguous aliases can hide a newer click or a second email. Require one source per signal.
+function column(headers, aliases) {
+  const keys = headers.filter(h => aliases.includes(normKey(h)));
+  if (keys.length > 1) throw new Error("Ambiguous CSV columns for " + aliases[0] + ". Keep one.");
+  return row => keys.length ? row[keys[0]] : undefined;
 }
-function parseDateMs(raw) {
-  if (!raw) return null;
-  const t = String(raw).trim();
-  if (!t || t === "-" || t.toLowerCase() === "never") return null;
-  const ms = Date.parse(t);
-  return Number.isFinite(ms) ? ms : null;
-}
-function isTruthySuppressed(raw) {
-  if (!raw) return false;
-  const v = String(raw).trim().toLowerCase();
-  return !["", "false", "0", "no", "none", "active", "subscribed"].includes(v);
+function emailColumn(headers) {
+  if (!headers.some(h => EMAIL_ALIASES.includes(normKey(h)))) throw new Error("CSV needs an Email column.");
+  const read = column(headers, EMAIL_ALIASES);
+  return row => {
+    const email = read(row).toLowerCase();
+    return /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(email) && !/^[=+\-]/.test(email) ? email : "";
+  };
 }
 
-export function parseShopifyPurchasers(ordersCsvText, { asOfMs, purchaserWindowDays = 90 } = {}) {
+function parseDateMs(raw) {
+  // Date.parse alone normalizes impossible dates and guesses regional date formats.
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/.exec(raw || "");
+  if (!match) return null;
+  const [, day, time = "00:00", zone = "Z"] = match;
+  const midnight = Date.parse(day + "T00:00:00Z");
+  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return null;
+  const ms = Date.parse(day + "T" + time + zone);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function flag(value, positive = [], negative = []) {
+  const v = (value ?? "").toLowerCase();
+  if (["true", "1", "yes", "y", ...positive].includes(v)) return true;
+  if (["false", "0", "no", "n", ...negative].includes(v)) return false;
+  return null;
+}
+function validateDays(days) {
+  if (!Number.isSafeInteger(days) || days < 1 || !Number.isSafeInteger(days * DAY)) {
+    throw new RangeError("History windows must be positive whole days.");
+  }
+}
+
+export function parseShopifyPurchasers(ordersCsvText, { asOfMs = Date.now(), purchaserWindowDays = 90 } = {}) {
   const purchasers = new Map();
   if (!ordersCsvText) return purchasers;
+  validateDays(purchaserWindowDays);
   const { headers, records } = parseCsv(ordersCsvText);
-  const keyMap = buildKeyMap(headers);
-  const cutoffMs = asOfMs - purchaserWindowDays * 86400000;
+  const emailOf = emailColumn(headers);
+  const statusOf = column(headers, ["financialstatus", "paymentstatus"]);
+  const dateOf = column(headers, ["paidat"]);
+  const cutoffMs = asOfMs - purchaserWindowDays * DAY;
   for (const rec of records) {
-    const email = pickField(rec, keyMap, ["email", "customeremail"]).toLowerCase();
-    if (!email || !email.includes("@")) continue;
-    const finStatus = pickField(rec, keyMap, ["financialstatus", "paymentstatus"]).toLowerCase();
-    if (finStatus && ["voided", "refunded", "cancelled", "canceled"].includes(finStatus)) continue;
-    const paidAt = parseDateMs(pickField(rec, keyMap, ["paidat", "createdat", "orderdate", "processedat"]));
+    const email = emailOf(rec);
+    if (!email) continue;
+    const finStatus = statusOf(rec)?.toLowerCase();
+    if (["voided", "refunded", "cancelled", "canceled"].includes(finStatus)) continue;
+    // A missing payment date is not evidence that an order is old.
+    const paidAt = parseDateMs(dateOf(rec));
     if (paidAt !== null && paidAt < cutoffMs) continue;
     purchasers.set(email, Math.max(purchasers.get(email) ?? 0, paidAt ?? asOfMs));
   }
@@ -196,69 +249,120 @@ export function auditProfilesCsv(
   {
     ordersCsvText = "", asOfIso = new Date().toISOString().slice(0, 10),
     inactiveDays = 180, purchaserWindowDays = 90, minAgeDays = 30, ignoreOpens = false,
-    vipTags = ["vip", "wholesale", "staff", "employee", "ambassador"],
-    currentMonthlyFee = null, targetCap = null, targetMonthlyFee = null,
-    plannedMonthlySends = null, renewalDateIso = null, currentPlanCap = null
+    vipTags = [], currentMonthlyFee = null, targetCap = null, targetMonthlyFee = null,
+    plannedMonthlySends = null, renewalDateIso = null, currentPlanCap = null,
+    usedMonthlySends = null, targetSendLimit = null, activeProfiles = null
   } = {}
 ) {
-  const asOfMs = Date.parse(`${asOfIso}T23:59:59Z`);
-  if (!Number.isFinite(asOfMs)) throw new RangeError("Invalid --as-of date (use YYYY-MM-DD).");
+  const day = parseDateMs(asOfIso);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOfIso) || day === null) throw new RangeError("Invalid --as-of date (use YYYY-MM-DD).");
+  const asOfMs = day + DAY - 1;
+  [inactiveDays, purchaserWindowDays, minAgeDays].forEach(validateDays);
+  if (typeof ignoreOpens !== "boolean") throw new TypeError("ignoreOpens must be true or false.");
   const { headers, records } = parseCsv(profilesCsvText);
-  const keyMap = buildKeyMap(headers);
+  const emailOf = emailColumn(headers);
+  if (!records.length) throw new Error("Profiles CSV has no records to review.");
+  const created = column(headers, ["profilecreatedon", "profilecreated", "profilecreatedat", "created", "createdon", "createdat", "dateadded", "firstactive"]);
+  const click = column(headers, ["lastclick", "lastemailclick", "lastclicked", "lastclickdate", "lastclickedemail", "lastclickedat"]);
+  const open = column(headers, ["lastopen", "lastemailopen", "lastopened", "lastopendate", "lastopenedemail", "lastopenedat"]);
+  const order = column(headers, ["lastorderdate", "lastplacedorder", "placedorder", "lastorderat", "lastpurchase", "lastpurchasedate"]);
+  const orders = column(headers, ["orders", "totalorders", "ordercount", "numberoforders", "placedordercount", "lifetimeorders"]);
+  const active = column(headers, ["active", "activeprofile", "isactive", "isactiveprofile", "billable", "canreceiveemailmarketing"]);
+  const suppression = column(headers, ["emailsuppression", "suppressed", "emailsuppressed", "issuppressed", "emailsuppressionstatus"]);
+  const reason = column(headers, ["suppressionreason", "emailsuppressionreason"]);
+  const consent = column(headers, ["emailconsent", "emailmarketingconsent", "emailmarketingstatus"]);
+  const vipFields = headers.filter(h => ["vip", "isvip", "vipstatus", "vipflag"].includes(normKey(h)));
+  const tagFields = headers.filter(h => ["tags", "customertags", "profiletags", "klaviyotags", "segment"].includes(normKey(h)));
+  const normalizedVip = [...new Set([...DEFAULT_TAGS, ...vipTags.map(t => t.trim().toLowerCase()).filter(Boolean)])];
   const purchasers = parseShopifyPurchasers(ordersCsvText, { asOfMs, purchaserWindowDays });
-  const inactiveCutoffMs = asOfMs - inactiveDays * 86400000;
-  const youngCutoffMs = asOfMs - minAgeDays * 86400000;
-  const normalizedVip = vipTags.map((t) => t.trim().toLowerCase()).filter(Boolean);
-  const seenEmails = new Set();
+  const inactiveCutoff = asOfMs - inactiveDays * DAY;
+  const youngCutoff = asOfMs - Math.max(minAgeDays, inactiveDays) * DAY;
+  const buyerCutoff = asOfMs - purchaserWindowDays * DAY;
   const exclusions = {
-    totalRows: 0, duplicateOrInvalidRows: 0, alreadySuppressed: 0, activeProfiles: 0,
+    totalRows: records.length, duplicateOrInvalidRows: 0, alreadySuppressed: 0, activeProfiles: 0,
     protectedPurchasers: 0, protectedVip: 0, protectedRecentEngagement: 0,
-    protectedYoungProfile: 0, eligibleCandidates: 0
+    protectedYoungProfile: 0, needsReview: 0, reviewReasons: {}, eligibleCandidates: 0
   };
-  const candidates = [];
-
+  function review(reason) {
+    exclusions.needsReview++;
+    const counts = exclusions.reviewReasons;
+    counts[reason] = (counts[reason] ?? 0) + 1;
+  }
+  // Withhold the entire duplicate group. A later row may contain a protection missing on the first.
+  const profiles = new Map();
   for (const rec of records) {
-    exclusions.totalRows++;
-    const email = pickField(rec, keyMap, ["email", "emailaddress", "profileemail"]).toLowerCase();
-    if (!email || !email.includes("@") || seenEmails.has(email)) { exclusions.duplicateOrInvalidRows++; continue; }
-    seenEmails.add(email);
-    const hasSuppCol = ["emailsuppression", "suppressionreason", "suppressed", "issuppressed"].some((k) => keyMap.has(k));
-    if (hasSuppCol && isTruthySuppressed(pickField(rec, keyMap, ["emailsuppression", "suppressionreason", "suppressed", "issuppressed"]))) {
+    const email = emailOf(rec);
+    if (!email) { exclusions.duplicateOrInvalidRows++; continue; }
+    if (profiles.has(email)) { exclusions.duplicateOrInvalidRows++; profiles.set(email, null); }
+    else profiles.set(email, rec);
+  }
+  const candidates = [];
+  for (const [email, rec] of profiles) {
+    if (!rec) { exclusions.activeProfiles++; review("duplicate email"); continue; }
+    const suppressed = flag(suppression(rec), ["suppressed", "unsubscribed"], ["none", "active", "subscribed", "unsuppressed", "not suppressed"]);
+    const billable = flag(active(rec), ["active", "billable"], ["inactive", "suppressed"]);
+    const consentValue = normKey(consent(rec));
+    if (suppressed === true || billable === false || reason(rec) || consentValue === "unsubscribed") {
       exclusions.alreadySuppressed++; continue;
     }
     exclusions.activeProfiles++;
-    if (purchasers.has(email)) { exclusions.protectedPurchasers++; continue; }
-    const tagsRaw = pickField(rec, keyMap, ["tags", "customertags", "klaviyotags", "segment", "vip"]).toLowerCase();
-    if (normalizedVip.length && tagsRaw && normalizedVip.some((t) => tagsRaw.includes(t))) { exclusions.protectedVip++; continue; }
-    const createdMs = parseDateMs(pickField(rec, keyMap, ["profilecreatedon", "created", "createdat", "dateadded", "firstactive"]));
-    if (createdMs !== null && createdMs >= youngCutoffMs) { exclusions.protectedYoungProfile++; continue; }
-    const lastOrderMs = parseDateMs(pickField(rec, keyMap, ["lastorderdate", "lastplacedorder", "placedorder"]));
-    if (lastOrderMs !== null && lastOrderMs >= asOfMs - purchaserWindowDays * 86400000) { exclusions.protectedPurchasers++; continue; }
-    const lastClickMs = parseDateMs(pickField(rec, keyMap, ["lastclick", "lastemailclick", "lastclicked"]));
-    const lastOpenMs = ignoreOpens ? null : parseDateMs(pickField(rec, keyMap, ["lastopen", "lastemailopen", "lastopened"]));
-    const latestMs = [lastClickMs, lastOpenMs].filter((v) => v !== null).sort((a, b) => b - a)[0] ?? null;
-    if (latestMs !== null && latestMs >= inactiveCutoffMs) { exclusions.protectedRecentEngagement++; continue; }
+    const lastOrder = parseDateMs(order(rec));
+    if (purchasers.has(email) || (lastOrder !== null && lastOrder >= buyerCutoff)) {
+      exclusions.protectedPurchasers++; continue;
+    }
+    const vip = vipFields.map(h => flag(rec[h], ["vip"], ["non-vip", "not vip"]));
+    const tags = tagFields.map(h => rec[h].toLowerCase()).filter(Boolean);
+    if (vip.includes(true) || tags.some(value => normalizedVip.some(tag => value.includes(tag)))) {
+      exclusions.protectedVip++; continue;
+    }
+    const createdMs = parseDateMs(created(rec));
+    if (createdMs === null || createdMs > asOfMs) { review("missing or invalid creation date"); continue; }
+    if (createdMs >= youngCutoff) { exclusions.protectedYoungProfile++; continue; }
+    const lastClickMs = parseDateMs(click(rec));
+    const lastOpenMs = ignoreOpens ? null : parseDateMs(open(rec));
+    const dates = ignoreOpens ? [lastClickMs] : [lastClickMs, lastOpenMs];
+    if (dates.some(ms => ms === null || ms > asOfMs || ms < createdMs)) {
+      review("missing or invalid engagement history"); continue;
+    }
+    if (dates.some(ms => ms >= inactiveCutoff)) { exclusions.protectedRecentEngagement++; continue; }
+    if ((suppressed !== false && billable !== true) || (suppression(rec) !== undefined && suppressed === null) ||
+        (active(rec) !== undefined && billable === null) || (consent(rec) !== undefined && consentValue !== "subscribed")) {
+      review("unconfirmed active status"); continue;
+    }
+    const hasTagEvidence = tags.some(tag => /[\p{L}\p{N}]/u.test(tag) &&
+      !["n/a", "na", "none", "unknown", "null", "undefined"].includes(tag));
+    if (vip.includes(null) || (!vip.length && !hasTagEvidence)) { review("unconfirmed VIP status"); continue; }
+    // A Shopify orders file is an additional exclusion list. Absence from a partial export
+    // cannot establish that a profile has never purchased.
+    const count = orders(rec);
+    if ((count && !/^\d+$/.test(count)) || (order(rec) && lastOrder === null) ||
+        (lastOrder === null && !/^0+$/.test(count ?? "")) ||
+        (lastOrder !== null && (lastOrder < createdMs || /^0+$/.test(count ?? "")))) {
+      review("missing or invalid purchase history"); continue;
+    }
 
     exclusions.eligibleCandidates++;
     candidates.push({
       Email: email,
-      Reason: ignoreOpens ? `No click >=${inactiveDays}d (Apple MPP opens ignored)` : `No open/click >=${inactiveDays}d`,
-      LastClick: lastClickMs ? new Date(lastClickMs).toISOString().slice(0, 10) : "",
-      LastOpen: lastOpenMs ? new Date(lastOpenMs).toISOString().slice(0, 10) : "",
-      ProfileCreated: createdMs ? new Date(createdMs).toISOString().slice(0, 10) : ""
+      Reason: ignoreOpens ? "Review stale clicks (all opens ignored)" : "Review stale clicks and opens",
+      LastClick: new Date(lastClickMs).toISOString().slice(0, 10),
+      LastOpen: ignoreOpens ? "" : new Date(lastOpenMs).toISOString().slice(0, 10),
+      ProfileCreated: new Date(createdMs).toISOString().slice(0, 10)
     });
   }
 
   const analysis = analyzeTierGap({
-    activeProfiles: exclusions.activeProfiles, currentMonthlyFee, targetCap, targetMonthlyFee,
-    plannedMonthlySends, candidateSuppressCount: exclusions.eligibleCandidates, renewalDateIso, currentPlanCap
+    activeProfiles: activeProfiles ?? exclusions.activeProfiles, currentMonthlyFee, targetCap, targetMonthlyFee,
+    plannedMonthlySends, usedMonthlySends, targetSendLimit,
+    candidateSuppressCount: exclusions.eligibleCandidates, renewalDateIso, currentPlanCap
   });
+  analysis.activeCountSource = activeProfiles == null ? "csv_estimate" : "provided";
   return { asOfIso, options: { inactiveDays, purchaserWindowDays, minAgeDays, ignoreOpens, vipTags: normalizedVip }, exclusions, analysis, candidates };
 }
 
 export function buildRenewalWorksheetMarkdown(a, context = {}) {
   const n = formatCount, usd = formatUsd, m = a.renewalMilestones;
-  const sendCheck = a.withinPlanSendLimit === null ? "Pending forecast" : a.withinPlanSendLimit ? "Within limit" : "Over limit";
+  const sendCheck = a.sendLimit === null ? "Confirm contract" : a.withinPlanSendLimit === null ? "Pending forecast" : a.withinPlanSendLimit ? "Within limit" : "Over limit";
   const source = context.sourceLabel || "Local CSV + CLI analysis (zero data uploaded)";
   const lines = [
     "# ProfileTrim · Finance + Ops Renewal Worksheet", "",
@@ -268,34 +372,35 @@ export function buildRenewalWorksheetMarkdown(a, context = {}) {
     `| Monthly fee | ${usd(a.currentMonthlyFee)} | ${usd(a.targetMonthlyFee)} |`, "",
     `**${n(a.activeProfiles)} active profiles. ${n(a.profilesToDrop)} profiles to trim to reach the target.**`,
     `Potential gross fee drop: ${usd(a.monthlyDropUsd)}/mo (${usd(a.annualizedDropUsd)}/yr at the same rate).`,
-    `Planned monthly sends: ${a.plannedMonthlySends === null ? "Unknown" : n(a.plannedMonthlySends)}. Target limit: ${n(a.sendLimit)}. ${sendCheck}.`,
+    `Planned monthly sends: ${a.plannedMonthlySends === null ? "Unknown" : n(a.plannedMonthlySends)}. Already used: ${a.usedMonthlySends == null ? "Unknown" : n(a.usedMonthlySends)}. Target limit: ${a.sendLimit === null ? "Unknown" : n(a.sendLimit)}. ${sendCheck}.`,
     `Eligible candidates after exclusions: ${a.candidateSuppressCount === null ? "To be reviewed" : n(a.candidateSuppressCount)}.`,
-    decisionText(a), ""
+    decisionText(a), "This is a planning estimate. Confirm actual profile counts, exclusions, rates and send limits before making changes.", ""
   ];
   if (context.exclusions) {
     const ex = context.exclusions;
     lines.push(
       "## Local Exclusion Audit Summary", "", "| Category | Count |", "| --- | ---: |",
       `| Total rows scanned | ${n(ex.totalRows)} |`,
-      `| Already suppressed in Klaviyo | ${n(ex.alreadySuppressed)} |`,
-      `| Active billable profiles | ${n(ex.activeProfiles)} |`,
-      `| Protected: Shopify purchasers | ${n(ex.protectedPurchasers)} |`,
+      `| Suppressed or inactive | ${n(ex.alreadySuppressed)} |`,
+      `| Estimated active profiles in this file | ${n(ex.activeProfiles)} |`,
+      `| Protected: Recent purchasers | ${n(ex.protectedPurchasers)} |`,
       `| Protected: VIP / tag match | ${n(ex.protectedVip)} |`,
       `| Protected: Recent engagement | ${n(ex.protectedRecentEngagement)} |`,
       `| Protected: Young onboarding profile | ${n(ex.protectedYoungProfile)} |`,
-      `| **Eligible suppression candidates** | **${n(ex.eligibleCandidates)}** |`, ""
+      `| Incomplete or duplicate records held for review | ${n(ex.needsReview)} |`,
+      `| **Candidates for manual review** | **${n(ex.eligibleCandidates)}** |`, ""
     );
   }
   lines.push(
     "## Ops · Exclusion review", "",
     "- [ ] Protect recent Shopify purchasers.", "- [ ] Protect VIP, wholesale, and internal staff tags.",
-    "- [ ] Protect recent clickers (ignore Apple MPP machine opens if `--ignore-opens` was enabled).",
+    "- [ ] Protect recent clickers. The --ignore-opens option ignores every open, including human opens.",
     "- [ ] Protect young profiles still inside welcome/onboarding flows.",
     "- [ ] Confirm eligible candidate count meets or exceeds the profile gap.", "",
     "## Finance + Ops · Renewal schedule (UTC)", "",
     `Renewal: ${a.renewalDateIso ?? "Pass --renewal-date YYYY-MM-DD"}`, "",
     `- [ ] T-7 Preview · ${m?.previewIso ?? "Unscheduled"} · Ops reviews exclusions and projected monthly sends.`,
-    `- [ ] T-5 Approval · ${m?.approvalIso ?? "Unscheduled"} · Finance confirms both fees. Ops applies approved bulk suppression.`,
+    `- [ ] T-5 Approval · ${m?.approvalIso ?? "Unscheduled"} · Finance confirms both fees. Ops confirms exclusions before any change.`,
     `- [ ] T-48h Final Check · ${m?.finalCheckIso ?? "Unscheduled"} · Both owners verify the refreshed active profile count in Billing.`, "",
     "Large suppressions can take up to 72 hours to reflect in Klaviyo billing counts. Leave buffer time between approval and the final check.",
     "- [ ] Verify Auto-Downgrade in Klaviyo Billing (or select the lower plan manually before renewal).",

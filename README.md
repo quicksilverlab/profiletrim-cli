@@ -1,78 +1,108 @@
-# ProfileTrim CLI (`@quicksilverlab/profiletrim-cli`)
+# ProfileTrim CLI
 
-**100% local, zero-dependency CLI to calculate 2026 Klaviyo billing tier cliffs, cross-reference Shopify purchaser exports, strip Apple Mail Privacy Protection (MPP) false opens, and generate ready-to-upload bulk-suppression CSVs + Two-Person Finance/Ops renewal worksheets.**
+Estimate a Klaviyo email tier change and prepare a shortlist for manual review. The CLI works offline with Node.js 18 or newer. It makes no requests, changes no profiles and has no runtime dependencies.
 
-- **Zero customer data uploaded:** Pure Node.js (`>=18`) with zero runtime dependencies and zero network API calls (enforced by automated tests).
-- **Exact 2026 Klaviyo published Email tier schedule** (250/500 free floor through 150,000 profiles) plus contracted-rate overrides (`--current-fee`, `--target-fee`).
-- **10× monthly send-cap guard:** Warns before a downgrade would send-cap your monthly campaign volume.
-- **Shopify purchaser & safety exclusions:** Automatically protects recent Shopify buyers (ignoring refunded/cancelled orders), VIP/wholesale tags, young onboarding profiles, and active clickers.
-- **Apple MPP defense (`--ignore-opens`):** Optionally ignore machine-inflated opens and suppress strictly on click/order inactivity.
-- **Honest Renewal Worksheet:** Generates a Markdown sign-off checklist for Finance + Marketing Ops with UTC `T-7 / T-5 / T-48h` milestones and Klaviyo's up-to-72-hour billing count-lag warning.
+Download and extract the [v2.0.0 source archive](https://github.com/quicksilverlab/profiletrim-cli/releases/tag/v2.0.0). Run the sample from the extracted directory. No installation, account, API key or customer data is needed.
 
-> Prefer a browser-local visual UI instead of the terminal? Use **[profiletrim.com](https://profiletrim.com)** (also 100% browser-local — zero bytes uploaded).
+## Review the next ten renewals
 
----
-
-## Quick Start
-
-Run directly with Node `>=18` (no install or clone required):
+Run these commands from the package directory. They use [ten synthetic billing families](examples/renewals.json) with no customer records.
 
 ```bash
-# 1. Instant 2026 Klaviyo tier-cliff + 10x send-cap check
-npx github:quicksilverlab/profiletrim-cli tier --active 52400 --sends 420000 --renewal-date 2026-12-28
-
-# 2. Try local CSV audit + Shopify buyer protection + Apple MPP defense on built-in sample data
-npx github:quicksilverlab/profiletrim-cli audit --sample --as-of 2026-12-10 --ignore-opens --renewal-date 2026-12-28
+node ./bin/profiletrim.mjs portfolio --sample
+node ./bin/profiletrim.mjs portfolio --input ./examples/renewals.json --json
 ```
 
----
+**Start with A.** The active count is 185 over the lower cap. Allowing for 60 more profiles raises the gap to 245. The operator has documented 270 eligible profiles, leaving a cushion of 25. One more campaign could consume the 80,000 sends left. Finance should verify the lower quote and the account owner should compare the value of future purchases at risk plus staff time with the possible \$51 benefit for this cycle.
 
-## Commands
+**Decline D, G and J.** D has room already. G would cost \$4 more after the fee. J can get the same outcome free. Use the existing tools and check the next invoice. Hold the six remaining cases. For example, H starts 285 profiles above the target. Growth takes it to 345, beyond the pilot’s limit. These examples test boundary conditions and say nothing about how common an opportunity is.
 
-### 1. `tier` — Offline Tier-Cliff & Send-Cap Check
+### Prepare a private portfolio
 
-Answers one concrete question before renewal: **"How many active profiles separate us from the next cheaper Klaviyo plan, and is our monthly send volume safe on that lower tier?"**
+Before running the report, record what each owner planned to do without the service. Consolidate a parent and its billed children into **one row per independent billing family**. Use only anonymous monthly totals. Keep the file and any label mapping outside source control. The command accepts either a local JSON file or standard input and writes only the report to standard output.
+
+```bash
+node ./bin/profiletrim.mjs portfolio --input - < /path/to/anonymous-renewals.json
+```
+
+Use a JSON array with the fields below. All counts, hours and USD cents must be nonnegative whole numbers. Supply actual contract limits. The portfolio check never guesses a send allowance from the profile cap.
+
+| Input | Meaning |
+|---|---|
+| `family` | Anonymous uppercase letter, optionally followed by up to three digits. Repeated labels put every copy on hold. Different labels for the same family cannot be detected. |
+| `active`, `current_cap`, `lower_cap` | Latest billable count, current profile limit and quoted lower limit. |
+| `new_profiles_buffer`, `eligible_documented` | Conservative growth estimate through renewal and count reviewed for eligibility. |
+| `sends_observed`, `sends_projected`, `lower_send_cap` | Sends used, full-cycle forecast and quoted allowance. The higher usage must fit. |
+| `current_cents`, `lower_cents`, `fee_cents` | Same billing component and period, current charge, lower quote and proposed or actual service charge. |
+| `meter_age_hours`, `hours_to_renew` | Age of the reading, rounded up, and time remaining, rounded down. |
+| `contract_checked`, `coverage_checked`, `downgrade_path_checked` | Set each to true only after verifying the contract, candidate history and consent exclusions, and how the lower tier would take effect. |
+| `same_result_free` | Set true if an existing tool or process can achieve the same outcome free. Use null if uncertain. |
+| `new_bill_cents`, `comparable_bill` | Leave null and false until the next bill is available. Verify period, rates, plan components, taxes and credits before marking it comparable. |
+| `without_service_cents`, `baseline_checked` | Optional documented no-service cost and confirmation. Exclude the service charge from this figure. Missing evidence leaves the comparison blank. |
+
+Any extra field or unrecognized label rejects the entire file. Do not include names, account IDs, credentials, individual profiles, raw invoices or notes. The CLI cannot verify that the counts or flags are truthful.
+
+### Make the decision
+
+- **Hold** when data is missing, the meter is over 24 hours old, sends exceed the allowance, fewer candidates qualify than needed, the buffered gap exceeds 300 profiles or renewal is 72 hours away or closer. The timing rule is a conservative screen. More time does not guarantee a billing change.
+- **No sale** when the owner can achieve the same outcome free, there is no buffered gap or the fee consumes the price difference. A documented alternative costing at most the lower quote plus the fee also rules out a sale. Marking a baseline as checked without a valid amount puts the proposal on hold.
+- **Review** means a billing owner should check the trade-off. Decline if staff cost and lost contribution would consume the benefit. The command never authorizes or performs a plan change or profile suppression.
+- **Reconciled** compares a supplied, checked invoice independently of the planning screen. Use the actual service fee in this step. No value is annualized.
+
+### Separate a smaller bill from value added
+
+For A, try setting `new_bill_cents` to `72000`, `comparable_bill` to `true`, `without_service_cents` to `72000` and `baseline_checked` to `true`. With a \$790 starting charge and \$19 fee, the report shows three different results.
+
+| Question | Calculation | Result |
+|---|---|---:|
+| How much did the bill fall? | Current charge less the new charge | \$70 |
+| What changed after the fee? | Bill decrease less the fee | \$51 |
+| What did the service add against the documented alternative? | No-service cost less new charge and fee | −\$19 |
+
+A baseline comparison is conditional on the owner’s evidence. Before renewal, `projected_vs_baseline_cents` compares the checked alternative with the quote and fee. After renewal, `incremental_vs_baseline_cents` uses the confirmed bill and fee. Track staff time and lost contribution separately. A smaller bill alone cannot establish cause.
+
+## Check a tier
+
+Run from the package directory.
 
 ```bash
 node ./bin/profiletrim.mjs tier \
-  --active 52400 \
-  --sends 420000 \
-  --renewal-date 2026-12-28 \
-  --out-worksheet ./renewal-worksheet.md
+  --active 52400 --sends 420000 --candidates 300 \
+  --renewal-date 2026-12-28 --out-worksheet ./renewal-worksheet.md
 ```
 
-Supports negotiated/legacy contracts via `--current-plan-cap`, `--current-fee`, `--target-cap`, and `--target-fee`.
+With the built-in reference prices, a move from 55,000 to 50,000 profiles would reduce the fee by \$70 per month. At 52,400 active profiles, that move requires 2,400 eligible profiles. With 300 candidates, the verdict is `INSUFFICIENT_CANDIDATES`. The remaining gap is 2,100.
 
-### 2. `audit` — Local Klaviyo CSV + Shopify Purchaser Exclusion Audit
+Supply actual contract terms through `--current-plan-cap`, `--current-fee`, `--target-cap`, `--target-fee` and `--target-send-limit`. The reference model assumes 500 sends on the free tier and 10 times the profile cap on listed paid tiers. A custom tier outside the table needs its own send allowance. The CLI checks the larger of the full-month forecast and optional `--used-sends`.
 
-Processes arbitrarily large Klaviyo profile CSV exports strictly on your machine and emits:
-1. Terminal tier-cliff & safety exclusion summary (or `--json` for CI/pipelines)
-2. `--out-suppress <file.csv>` — filtered list of eligible emails ready for Klaviyo Bulk Suppress
-3. `--out-worksheet <file.md>` — Finance + Ops pre-renewal sign-off worksheet
+Missing forecasts, candidate counts or send allowances keep a potential move under review. Exceeding the send allowance blocks the move. A positive result means the figures merit review. Confirm the plan terms, renewal date and exclusions before changing anything in Klaviyo.
+
+## Audit local files
 
 ```bash
+node ./bin/profiletrim.mjs audit --sample --as-of 2026-12-10 --json
+
 node ./bin/profiletrim.mjs audit \
-  --profiles ./klaviyo-profiles.csv \
-  --orders ./shopify-orders.csv \
-  --inactive-days 180 \
-  --purchaser-window-days 90 \
-  --min-age-days 30 \
-  --ignore-opens \
-  --vip-tags "vip,wholesale,ambassador,staff" \
-  --sends 420000 \
-  --renewal-date 2026-12-28 \
-  --out-suppress ./ready-to-suppress.csv \
-  --out-worksheet ./renewal-worksheet.md
+  --profiles ./klaviyo-profiles.csv --orders ./shopify-orders.csv \
+  --inactive-days 180 --purchaser-window-days 90 --min-age-days 30 \
+  --vip-tags "partner,founder" --sends 420000 \
+  --out-suppress ./review.csv --out-worksheet ./renewal-worksheet.md
 ```
 
-#### Important Klaviyo Billing Notes Built Into Every Audit
-- **Unsubscribed != Suppressed:** Profiles with `NEVER_SUBSCRIBED` or `UNSUBSCRIBED` consent still count as billable active profiles in Klaviyo unless explicitly suppressed.
-- **Up to 72-hour billing count lag:** Large bulk suppressions can take up to 72 hours to reflect in Klaviyo's billing count, which is why the generated worksheet schedules `T-7 Preview → T-5 Approval → T-48h Final Check`.
-- **Honest DIY guardrail:** If the potential gross fee drop is `$19/mo` or less, the CLI explicitly recommends keeping suppression DIY rather than paying for recurring tooling.
+Use a complete UTF-8 export with unambiguous columns. The CSV parser holds the entire file in memory. Pass the actual billable active count with `--active` when auditing a segment. Otherwise the CLI estimates the count from the file and marks it as an estimate.
 
----
+```csv
+Email,Profile Created On,Last Open,Last Click,Email Suppression,VIP,Tags,Order Count,Last Order Date
+example@example.org,2024-01-01,2024-05-01,2024-04-15,false,false,standard,0,
+```
 
-## Programmatic API
+- Use ISO dates or timestamps. Missing, impossible, future or out-of-order activity dates are held for review. A profile must be old enough to cover the full inactivity window and minimum age.
+- A candidate needs a known active or unsuppressed status, evidence of VIP status or meaningful tags, and either a zero order count or a dated purchase outside the protection window. Recent purchasers are protected. The optional Shopify orders file adds exclusions. An unmatched address alone cannot establish that someone has never bought.
+- VIP flags override ordinary tags. Additional tags extend the built-in protection for VIP, wholesale, staff, employee and ambassador tags. Duplicate email records are withheld together.
+- `--ignore-opens` ignores **all** opens, including human opens. It cannot identify Apple Mail Privacy Protection opens. A valid last click date remains required.
+- `--out-suppress` writes a **manual review file** containing email addresses. Never auto-upload it. Keep the file private and verify each record before acting. JSON and worksheet output contain counts and no candidate addresses.
+
+## Programmatic use
 
 ```js
 import { analyzeTierGap, auditProfilesCsv } from "@quicksilverlab/profiletrim-cli";
@@ -80,20 +110,20 @@ import { analyzeTierGap, auditProfilesCsv } from "@quicksilverlab/profiletrim-cl
 const result = analyzeTierGap({
   activeProfiles: 52400,
   plannedMonthlySends: 420000,
-  renewalDateIso: "2026-12-28"
+  candidateSuppressCount: 300
 });
-console.log(result.profilesToDrop, result.monthlyDropUsd, result.verdict);
-// 2400 70 'DROP_NOW'
+console.log(result.profilesToDrop, result.canReachTarget, result.verdict);
+// 2400 false INSUFFICIENT_CANDIDATES
 ```
 
-## Development & Verification
+Consumers should treat `canReachTarget` as a three-state value. It is true only when the target fits the supplied send and profile constraints. It is false when either fails and null when evidence is missing. `hasEnoughCandidates` describes profile coverage alone. `READY_FOR_REVIEW` replaces `DROP_NOW`. Review the returned `exclusions.needsReview` and `exclusions.reviewReasons` before using any candidate data.
 
-```bash
-npm test
-```
+### Migrating from version 1
 
-All tests verify 2026 tier math, free-tier floor (`250` profiles / `500` sends), `10×` send-cap protection, RFC-4180 CSV edge cases, Shopify purchaser & Apple MPP exclusion rules, and assert **zero network imports** anywhere in `bin/` or `src/`.
+Each flag may appear once. Supply a distinct new path for each output file. Existing files are protected from overwrites. Audit JSON now reports `options.vipTagCount` in place of private tag names. Discard old recommendations and rerun with current terms before a manual decision.
 
-## License
+## Verification
 
-MIT © 2026 Quicksilver Lab · [profiletrim.com](https://profiletrim.com) · Contact: `hello@profiletrim.com`
+Run `npm test` with Node.js 20.11 or newer.
+
+MIT © 2026 Quicksilver Lab · [Browser calculator](https://profiletrim.com)
