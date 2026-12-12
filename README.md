@@ -2,9 +2,15 @@
 
 Estimate a Klaviyo email tier change and prepare a shortlist for manual review. The CLI works offline with Node.js 18 or newer. It makes no requests, changes no profiles and has no runtime dependencies.
 
-**Taking a quote into a renewal meeting?** [Try a worked example](examples/agency-renewal.md) or [download the free, one-page worksheet](https://raw.githubusercontent.com/quicksilverlab/profiletrim-cli/main/examples/renewal.xlsx). The sheet runs locally in a spreadsheet app without Node. It compares the offer with the best price your team can get on its own and checks the next bill. The source on this branch includes the worksheet and a reproducible check.
+## Give your client a renewal decision
 
-**For US agencies reviewing multiple monthly accounts** · Try the next renewal in order. Record your original plan first. If you choose to share feedback with [the makers](mailto:hello@profiletrim.com), tell us only the decision category, whether your plan changed, minutes spent and whether you used it again. Keep the worksheet, names, prices, records and account details private. Email reveals your sender address. No signup or paid service is required.
+**A final campaign puts the lower quote 4,000 sends over its limit.** [Read the one-page client brief (PDF)](examples/renewal-decision.pdf). The fictional example shows which decision to make, what would change it and how to check the next invoice.
+
+1. Before looking at the result, write down what your team would have done. [Check the numbers](examples/agency-renewal.md) or [download the free worksheet](https://raw.githubusercontent.com/quicksilverlab/profiletrim-cli/main/examples/renewal.xlsx). Use a local spreadsheet app. Keep all client records on your machine.
+2. [Copy the blank client note](examples/client-note.md) into your own report or adapt the [printable source](examples/renewal-decision.html). Replace every example and check the arithmetic before sharing. You can deliver the resulting client note under your agency’s name. No referral, logo, signup or payment required.
+3. **For US lifecycle teams** · Try this as a second check on your next ten monthly renewals in order. Start with one. If it helps, use it for the next client. [Tell the makers](mailto:hello@profiletrim.com) only whether your decision changed, the minutes spent and whether you used it twice. Keep names, counts, prices and files private. Email reveals your sender address.
+
+## Run locally
 
 Download and extract the [current source](https://github.com/quicksilverlab/profiletrim-cli/archive/refs/heads/main.zip). Check that `node ./bin/profiletrim.mjs --version` reports `2.0.1` or later. Run the sample from the extracted directory. No installation, account, API key or customer data is needed.
 
