@@ -6,6 +6,8 @@ Estimate a Klaviyo email tier change and prepare a shortlist for manual review. 
 
 **A final campaign puts the lower quote 4,000 sends over its limit.** [Read the one-page client brief (PDF)](examples/renewal-decision.pdf). The fictional example shows which decision to make, what would change it and how to check the next invoice.
 
+**Would moving it to next month help?** [Compare both bills](examples/campaign-cost-review.md). In this fictional extension, postponing the whole campaign creates a different shortfall. See when splitting the audience could help and how to tell if the work is worth it.
+
 1. Before looking at the result, write down what your team would have done. [Check the numbers](examples/agency-renewal.md) or [download the free worksheet](https://raw.githubusercontent.com/quicksilverlab/profiletrim-cli/main/examples/renewal.xlsx). Use a local spreadsheet app. Keep all client records on your machine.
 2. [Copy the blank client note](examples/client-note.md) into your own report or adapt the [printable source](examples/renewal-decision.html). Replace every example and check the arithmetic before sharing. You can deliver the resulting client note under your agency’s name. No referral, logo, signup or payment required.
 3. **For US lifecycle teams** · Try this as a second check on your next ten monthly renewals in order. Start with one. If it helps, use it for the next client. [Tell the makers](mailto:hello@profiletrim.com) only whether your decision changed, the minutes spent and whether you used it twice. Keep names, counts, prices and files private. Email reveals your sender address.
