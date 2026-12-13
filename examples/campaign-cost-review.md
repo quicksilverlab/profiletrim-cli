@@ -28,6 +28,8 @@ Each row totals 198,000 sends. Only the split shown fits both lower allowances. 
 
 ---
 
+**What if the launch date is fixed?** [Check a multi-market launch](launch-check.md) with a new flow and a written price for extra sends.
+
 [Copy a blank client note](client-note.md) · [Check each cycle locally](agency-renewal.md) · [Review a portfolio](../README.md#review-the-next-ten-renewals)
 
 Replace the example with your own terms. Run each billing period separately. Keep all client details on your machine.
