@@ -29,6 +29,6 @@ The current plan costs \$230 for 110,000 sends per month. The smaller plan costs
 
 ---
 
-[Copy a blank decision](client-note.md) · [Check each quote locally](agency-renewal.md) · [Review the next ten renewals](../README.md#review-the-next-ten-renewals)
+[Do several stores share an allowance?](shared-allowance.md) · [Copy a blank decision](client-note.md) · [Check each quote locally](agency-renewal.md) · [Review the next ten renewals](../README.md#review-the-next-ten-renewals)
 
 All amounts are invented. For a live review, confirm the price of extra capacity in [Klaviyo’s billing preferences](https://help.klaviyo.com/hc/en-us/articles/4405883690651) and the [effective dates](https://help.klaviyo.com/hc/en-us/articles/8356575957275). [Contract billing](https://help.klaviyo.com/hc/en-us/articles/18745921973915) can work differently. Keep client information on your machine.
