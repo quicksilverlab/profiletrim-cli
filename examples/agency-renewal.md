@@ -48,19 +48,19 @@ The 300-profile review limit, 24-hour meter freshness rule and more than 72 hour
 
 This macro-free workbook was tested by recalculating it in LibreOffice Calc. Use an app that supports `ISFORMULA` and automatic recalculation. Try the 104,000 case first. If the result fails to change to Hold, stop. The protection against accidental edits has no password and provides no privacy protection.
 
-For an independent check of just the profile and send limits, extract the [CLI 2.0.0 release](https://github.com/quicksilverlab/profiletrim-cli/releases/tag/v2.0.0) and run from its directory with Node.js 18 or newer.
+For a separate calculation of the profile gap and send allowance, follow the [local setup](../README.md#run-locally) with Node.js 18 or newer. Check that `node ./bin/profiletrim.mjs --version` reports 2.0.2 or later. These fictional cases start at zero observed sends. For an actual check, use the Billing meter and both written quotes.
 
 ```sh
 for sends in 104000 95000
 do
-  node ./bin/profiletrim.mjs tier --active 10300 --sends "$sends" --candidates 300 \
+  node ./bin/profiletrim.mjs tier --active 10300 --sends "$sends" --used-sends 0 --candidates 300 \
     --current-plan-cap 11000 --current-fee 230 --target-cap 10000 \
     --target-fee 180 --target-send-limit 100000 --json
 done
 node ./bin/profiletrim.mjs portfolio --sample
 ```
 
-The tier check returns `SEND_CAPPED` and `READY_FOR_REVIEW`. It does not evaluate the fee or the cheaper direct route. The separate ten-family sample produces one review, six holds and three no-sale decisions. All are synthetic.
+The tier check returns `SEND_CAPPED` and `READY_FOR_REVIEW`. It compares the two quoted monthly charges. The service fee and cheaper direct route still need a separate check. The separate ten-family sample produces one review, six holds and three no-sale decisions. All are synthetic.
 
 For the optional workbook tests, download the [current source](https://github.com/quicksilverlab/profiletrim-cli) and run `python3 examples/check_sheet.py` with openpyxl and LibreOffice's `soffice` on your path. Rebuild a fresh file with `python3 examples/build_sheet.py new.xlsx` and XlsxWriter 3.2.9. Neither Python nor Node is required to use the sheet.
 

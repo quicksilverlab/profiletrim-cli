@@ -16,7 +16,9 @@ Estimate a Klaviyo email tier change and prepare a shortlist for manual review. 
 
 ## Run locally
 
-Download and extract the [current source](https://github.com/quicksilverlab/profiletrim-cli/archive/refs/heads/main.zip). Check that `node ./bin/profiletrim.mjs --version` reports `2.0.1` or later. Run the sample from the extracted directory. No installation, account, API key or customer data is needed.
+Download and extract the [current source](https://github.com/quicksilverlab/profiletrim-cli/archive/refs/heads/main.zip). Check that `node ./bin/profiletrim.mjs --version` reports `2.0.2` or later before using the CLI. Run the sample from the extracted directory. No installation, account, API key or customer data is needed.
+
+**If you used tier or audit in 2.0.1 or earlier**, set aside the old decision, worksheet and JSON. Earlier versions could infer a send allowance from profile count, use a reference price or show headroom without actual usage. Rerun with the [billing inputs below](#check-a-tier) before acting. A 10,000-profile cap alone cannot tell you whether 90,001 sends fit. If the quoted allowance is 90,000, the forecast is one send over.
 
 **If you used 2.0.0**, rerun any check where observed sends exceeded the forecast, the alternative cost more than staying put, or an invoice and a proposal appeared together. Those cases could show an unsupported benefit.
 
@@ -79,19 +81,23 @@ A baseline comparison is conditional on the owner’s evidence. Before renewal, 
 
 ## Check a tier
 
-Run from the package directory.
+Run this fictional example from the package directory. Replace every value with evidence from one billing family and cycle for an actual review.
 
 ```bash
 node ./bin/profiletrim.mjs tier \
-  --active 52400 --sends 420000 --candidates 300 \
+  --active 52400 --sends 420000 --used-sends 60000 --candidates 300 \
+  --current-plan-cap 55000 --current-fee 790 --target-cap 50000 \
+  --target-fee 720 --target-send-limit 500000 \
   --renewal-date 2026-12-28 --out-worksheet ./renewal-worksheet.md
 ```
 
-With the built-in reference prices, a move from 55,000 to 50,000 profiles would reduce the fee by \$70 per month. At 52,400 active profiles, that move requires 2,400 eligible profiles. With 300 candidates, the verdict is `INSUFFICIENT_CANDIDATES`. The remaining gap is 2,100.
+At 52,400 active profiles, reaching 50,000 requires 2,400 eligible profiles. With only 300 candidates, the verdict is `INSUFFICIENT_CANDIDATES`. The remaining gap is 2,100 and the fee reduction is unverified.
 
-Supply actual contract terms through `--current-plan-cap`, `--current-fee`, `--target-cap`, `--target-fee` and `--target-send-limit`. The reference model assumes 500 sends on the free tier and 10 times the profile cap on listed paid tiers. A custom tier outside the table needs its own send allowance. Include all sends for the same cycle in the forecast. If `--used-sends` exceeds that forecast, the CLI returns `FORECAST_CONFLICT` unless the overage already establishes `SEND_CAPPED`. A missing observed count means the forecast has no independent usage check. A zero quoted allowance is invalid.
+For a review, enter the current Billing count (`--active`), current charge (`--current-fee`), quoted target profile cap (`--target-cap`), monthly fee (`--target-fee`) and send allowance (`--target-send-limit`). Use the same USD billing component. Supply `--current-plan-cap` to replace the reference current cap. The reference table is illustrative. It never supplies an allowance or proves a fee difference.
 
-Missing forecasts, candidate counts or send allowances keep a potential move under review. Exceeding the send allowance blocks the move. A positive result means the figures merit review. Confirm the plan terms, renewal date and exclusions before changing anything in Klaviyo.
+Read `--used-sends` from Billing. Only enter zero if the meter shows zero. Include those sends in the full-cycle `--sends` forecast. Either count exceeding the quoted allowance gives `SEND_CAPPED`, even if the other count is missing. A forecast below usage gives `FORECAST_CONFLICT` unless an overage already blocks the change. A zero quoted allowance is invalid.
+
+For a positive profile gap, supply enough eligible `--candidates` after exclusions or use the audit. Missing evidence withholds a positive decision. The tool cannot verify entered figures. Confirm the plan terms, renewal date and exclusions before changing anything in Klaviyo.
 
 ## Audit local files
 
@@ -105,7 +111,7 @@ node ./bin/profiletrim.mjs audit \
   --out-suppress ./review.csv --out-worksheet ./renewal-worksheet.md
 ```
 
-Use a complete UTF-8 export with unambiguous columns. The CSV parser holds the entire file in memory. Pass the actual billable active count with `--active` when auditing a segment. Otherwise the CLI estimates the count from the file and marks it as an estimate.
+Use a complete UTF-8 export with unambiguous columns. The CSV parser holds the entire file in memory. The commands above demonstrate a synthetic sample and a shortlist, respectively. Neither establishes plan fit. For a billing review, include the same [billing inputs](#check-a-tier) as `tier`, including `--active`. The audit derives the candidate count from the file. A file estimate alone cannot establish billable active profiles.
 
 ```csv
 Email,Profile Created On,Last Open,Last Click,Email Suppression,VIP,Tags,Order Count,Last Order Date
@@ -125,14 +131,16 @@ import { analyzeTierGap, auditProfilesCsv } from "@quicksilverlab/profiletrim-cl
 
 const result = analyzeTierGap({
   activeProfiles: 52400,
-  plannedMonthlySends: 420000,
+  currentPlanCap: 55000, currentMonthlyFee: 790,
+  targetCap: 50000, targetMonthlyFee: 720, targetSendLimit: 500000,
+  usedMonthlySends: 60000, plannedMonthlySends: 420000,
   candidateSuppressCount: 300
 });
 console.log(result.profilesToDrop, result.canReachTarget, result.verdict);
 // 2400 false INSUFFICIENT_CANDIDATES
 ```
 
-Consumers should treat `canReachTarget` as a three-state value. It is true only when the target fits the supplied send and profile constraints. It is false when either constraint fails and null when evidence is missing or contradictory. The single-tier check omits future growth, time to renewal and the cost of the best alternative. Use the portfolio and worksheet for those questions. The raw fee difference fields describe rate arithmetic even if a proposal cannot proceed. `hasEnoughCandidates` describes profile coverage alone. `READY_FOR_REVIEW` replaces `DROP_NOW`. Review the returned `exclusions.needsReview` and `exclusions.reviewReasons` before using any candidate data.
+Consumers should treat `canReachTarget` as a three-state value. It is true only when the target fits the supplied send and profile constraints. It is false when either constraint fails and null when evidence is missing or contradictory. The single-tier check omits future growth, time to renewal and the cost of the best alternative. Use the portfolio and worksheet for those questions. `monthlyDropUsd` and `annualizedDropUsd` are null unless `canReachTarget` is true. They are potential gross rate differences. Neither measures realized savings. Check `currentFeeSource`, `targetFeeSource`, `targetCapSource` and `sendLimitSource` for `entered`. Never pass table values back as quoted inputs. `hasEnoughCandidates` describes profile coverage alone. `READY_FOR_REVIEW` replaces `DROP_NOW`. Review the returned `exclusions.needsReview` and `exclusions.reviewReasons` before using any candidate data.
 
 ### Migrating from version 1
 

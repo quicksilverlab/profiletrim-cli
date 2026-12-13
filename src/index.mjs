@@ -1,5 +1,5 @@
 // @quicksilverlab/profiletrim-cli — 100% local, zero-dependency Klaviyo billing & suppression engine.
-// Zero network imports. Zero telemetry. Published USD starting rates: https://www.klaviyo.com/pricing (2026-12-09).
+// Zero network imports. Zero telemetry. Reference USD rates only. Verify each quote in Billing. https://www.klaviyo.com/pricing (2026-12-09).
 
 export const KLAVIYO_TIERS = [
   [500, 20], [1000, 30], [1500, 45], [2500, 60], [3000, 70], [3500, 80],
@@ -59,10 +59,18 @@ function milestones(iso) {
   return { previewIso: before(7), approvalIso: before(5), finalCheckIso: before(2) };
 }
 
-export function analyzeTierGap({
-  activeProfiles, currentMonthlyFee, targetCap, targetMonthlyFee, plannedMonthlySends,
-  candidateSuppressCount, renewalDateIso, currentPlanCap, usedMonthlySends, targetSendLimit
-}) {
+export function analyzeTierGap(input) {
+  // A spread analysis from an older release contains table values without provenance.
+  // Only fresh input records can treat an unlabelled fee or cap as supplied.
+  const prior = ["verdict", "canReachTarget", "sendLimit", "currentCap", "monthlyDropUsd",
+    "profilesToDrop", "withinPlanSendLimit"].some(key => Object.hasOwn(input, key));
+  const origin = prior ? "unknown" : "entered";
+  const {
+    activeProfiles, currentMonthlyFee, targetCap, targetMonthlyFee, plannedMonthlySends,
+    candidateSuppressCount, renewalDateIso, currentPlanCap, usedMonthlySends, targetSendLimit,
+    activeCountSource = prior ? "unknown" : "provided", currentFeeSource = origin,
+    targetFeeSource = origin, targetCapSource = origin, sendLimitSource = origin, sample = false
+  } = input;
   const active = optionalNumber(activeProfiles, "active profile count");
   if (active === null) throw new RangeError("Enter your active profile count.");
   const observedCap = optionalNumber(currentPlanCap, "current plan cap");
@@ -72,69 +80,116 @@ export function analyzeTierGap({
   const currentCap = observedCap ?? ALL_TIERS.find(([cap]) => active <= cap)?.[0] ?? null;
   const currentRate = ALL_TIERS.find(([cap]) => cap === currentCap)?.[1];
   const next = ALL_TIERS.filter(([cap]) => cap < (currentCap ?? Infinity)).at(-1);
-  const target = optionalNumber(targetCap, "target cap") ?? next?.[0] ?? 250;
-  if (target === 0 || (currentCap !== null && target > currentCap)) {
+  const selectedCap = optionalNumber(targetCap, "target cap");
+  const target = selectedCap ?? next?.[0] ?? 250;
+  if (target === 0 || (currentCap !== null && target > currentCap && (observedCap !== null || activeCountSource === "provided"))) {
     throw new RangeError("Choose a positive target cap at or below your current tier.");
   }
   const targetRate = ALL_TIERS.find(([cap]) => cap === target)?.[1];
-  const current = optionalNumber(currentMonthlyFee, "current monthly fee", true) ?? currentRate;
-  const fee = optionalNumber(targetMonthlyFee, "target monthly fee", true) ?? targetRate;
-  if (current == null) throw new RangeError("Enter your contracted current monthly fee (--current-fee).");
-  if (fee == null) throw new RangeError("Enter the monthly fee for your custom target (--target-fee).");
+  // A prior result can carry a populated reference price. Never silently upgrade it to a quote.
+  const currentEntry = optionalNumber(currentMonthlyFee, "current monthly fee", true);
+  const targetEntry = optionalNumber(targetMonthlyFee, "target monthly fee", true);
+  const currentQuoted = currentEntry !== null && currentFeeSource === "entered";
+  const targetQuoted = targetEntry !== null && targetFeeSource === "entered";
+  const current = currentQuoted ? currentEntry : currentRate ?? null;
+  const fee = targetQuoted ? targetEntry : targetRate ?? null;
+  const selected = selectedCap !== null && targetCapSource === "entered";
   const planned = optionalNumber(plannedMonthlySends, "planned monthly send count");
   const candidates = optionalNumber(candidateSuppressCount, "eligible candidate count");
   if (candidates !== null && candidates > active) throw new RangeError("Eligible candidates exceed the active profile count.");
   const gap = Math.max(0, active - target);
-  const cents = Math.max(0, Math.round(current * 100) - Math.round(fee * 100));
   const used = optionalNumber(usedMonthlySends, "sends already used");
   const explicitLimit = optionalNumber(targetSendLimit, "target send allowance");
   if (explicitLimit === 0) throw new RangeError("Enter a positive target send allowance.");
-  const isFree = target === 250 && fee === 0;
-  if (isFree && explicitLimit !== null && explicitLimit !== 500) throw new RangeError("The reference free tier allows 500 sends.");
-  // A custom tier has no known send allowance. A forecast cannot undo sends already used.
-  const sendLimit = explicitLimit ?? (isFree ? 500 : targetRate == null ? null : target * 10);
+  // Profile caps (including 250) cannot establish actual send allowances.
   const required = Math.max(used ?? 0, planned ?? 0);
+  const oldLimit = input.sendLimitSource === "entered" ? optionalNumber(input.sendLimit, "previous send allowance") : null;
+  if (oldLimit === 0) throw new RangeError("Enter a positive target send allowance.");
+  const changedLimit = oldLimit !== null && oldLimit !== explicitLimit;
+  const changedCap = prior && Object.hasOwn(input, "currentPlanCap") &&
+    input.currentCapSource === "entered" && observedCap !== input.currentCap;
+  // Conflicting records cannot prove fit. Preserve an overage against either entered limit.
+  const enteredLimit = sendLimitSource === "entered" ? explicitLimit : null;
+  const blockingLimit = [oldLimit, prior && sendLimitSource === "unknown" ? explicitLimit : enteredLimit]
+    .filter(limit => limit !== null && required > limit);
+  const sendLimit = blockingLimit.length ? Math.min(...blockingLimit) : changedLimit || changedCap ? null : enteredLimit;
   // Observed sends must already be in this cycle's forecast. A known
   // overage is conclusive even if the forecast is also inconsistent.
   const conflict = planned !== null && used !== null && planned < used;
-  const safe = sendLimit !== null && required > sendLimit ? false
-    : sendLimit === null || planned === null || conflict ? null : true;
+  const observed = activeCountSource === "provided";
+  const complete = !sample && observed && selected && currentQuoted && targetQuoted &&
+    sendLimit !== null && planned !== null && used !== null && !conflict;
+  const safe = sendLimit !== null && required > sendLimit ? false : complete ? true : null;
   const enough = gap === 0 || (candidates === null ? null : candidates >= gap);
   const canReachTarget = safe === false || enough === false ? false : safe === true && enough === true ? true : null;
+  const cents = canReachTarget === true ? Math.max(0, Math.round(current * 100) - Math.round(fee * 100)) : null;
   let verdict;
   if (safe === false) verdict = "SEND_CAPPED";
   else if (conflict) verdict = "FORECAST_CONFLICT";
-  else if (currentCap === 250 && current === 0 && gap === 0) verdict = "ALREADY_AT_FLOOR";
-  else if (gap === 0) verdict = "REVIEW_PLAN";
   else if (enough === false) verdict = "INSUFFICIENT_CANDIDATES";
   else if (canReachTarget === null) verdict = "REVIEW_INPUTS";
+  else if (observedCap === 250 && current === 0 && gap === 0) verdict = "ALREADY_AT_FLOOR";
+  else if (gap === 0) verdict = "REVIEW_PLAN";
   else if (cents === 0) verdict = "NO_SAVINGS";
   else if (cents <= 1900) verdict = "DIY_BETTER";
   else verdict = "READY_FOR_REVIEW";
   return {
     activeProfiles: active, currentCap, currentMonthlyFee: current, targetCap: target, targetMonthlyFee: fee,
-    profilesToDrop: gap, monthlyDropUsd: cents / 100, annualizedDropUsd: cents * 12 / 100,
+    activeCountSource: observed ? "provided" : "csv_estimate", sample: Boolean(sample),
+    currentCapSource: observedCap !== null ? "entered" : currentCap === null ? "unknown" : "table",
+    targetCapSource: selected ? "entered" : "table",
+    currentFeeSource: currentQuoted ? "entered" : current === null ? "unknown" : "table",
+    targetFeeSource: targetQuoted ? "entered" : fee === null ? "unknown" : "table",
+    sendLimitSource: sendLimit === null ? "unknown" : "entered",
+    profilesToDrop: gap, monthlyDropUsd: cents === null ? null : cents / 100,
+    annualizedDropUsd: cents === null ? null : cents * 12 / 100,
     plannedMonthlySends: planned, usedMonthlySends: used, sendLimit, sendCapSafe: safe,
     withinPlanSendLimit: safe, candidateSuppressCount: candidates, hasEnoughCandidates: enough, canReachTarget,
     renewalDateIso: renewalDateIso || null, renewalMilestones: milestones(renewalDateIso), verdict
   };
 }
 
-export function decisionText(a) {
+// Render from evidence, never from a cached verdict, headroom or fee difference.
+// A worksheet produced by an older build cannot prove which fields were entered.
+function checkedAnalysis(a) {
+  return analyzeTierGap({
+    ...a,
+    activeCountSource: a.activeCountSource ?? "unknown",
+    currentPlanCap: Object.hasOwn(a, "currentPlanCap") ? a.currentPlanCap : a.currentCapSource === "entered" ? a.currentCap : null,
+    targetCapSource: a.targetCapSource ?? "unknown",
+    currentFeeSource: a.currentFeeSource ?? "unknown",
+    targetFeeSource: a.targetFeeSource ?? "unknown",
+    targetSendLimit: Object.hasOwn(a, "targetSendLimit") ? a.targetSendLimit : a.sendLimitSource === "entered" ? a.sendLimit : null,
+    sendLimitSource: a.sendLimitSource ?? "unknown"
+  });
+}
+
+export function decisionText(analysis) {
+  return decision(checkedAnalysis(analysis));
+}
+
+function decision(a) {
   const required = Math.max(a.usedMonthlySends ?? 0, a.plannedMonthlySends ?? 0);
   if (a.withinPlanSendLimit === false) {
     const excess = required - a.sendLimit;
     return `Hold. ${formatCount(excess)} ${excess === 1 ? "send" : "sends"} over the target limit.`;
   }
   if (a.verdict === "FORECAST_CONFLICT") return "Hold. The forecast omits sends already made. Check the billing cycle and include all sends.";
-  if (a.verdict === "ALREADY_AT_FLOOR") return "Already at the free tier in this model. Verify usage in Billing.";
-  if (!a.profilesToDrop) return "Your count already fits. Check the send allowance and rate in Billing.";
   if (a.hasEnoughCandidates === false) {
     return `Hold. ${formatCount(a.profilesToDrop - a.candidateSuppressCount)} more eligible profiles needed.`;
   }
-  if (a.sendLimit === null) return "Custom plan. Confirm the target send allowance in Billing.";
-  if (a.plannedMonthlySends === null) return "Enter planned sends to check the target limit.";
-  if (a.candidateSuppressCount === null) return "Check eligible profiles after exclusions before changing tiers.";
+  if (a.sample) return "Hold. The CSV is synthetic. Keep entered terms private. Use actual records for a billing review.";
+  const missing = [];
+  if (a.activeCountSource !== "provided") missing.push("the active profile count from Billing");
+  if (a.targetCapSource !== "entered") missing.push("the quoted target profile cap");
+  if (a.sendLimit === null) missing.push("the quoted target send allowance");
+  if (a.usedMonthlySends === null) missing.push("sends already used");
+  if (a.plannedMonthlySends === null) missing.push("the full-cycle forecast");
+  if (a.currentFeeSource !== "entered" || a.targetFeeSource !== "entered") missing.push("both monthly fees against the quotes");
+  if (a.hasEnoughCandidates === null) missing.push("eligible profiles after exclusions");
+  if (missing.length) return "Hold. Confirm " + missing.join(", ") + ".";
+  if (a.verdict === "ALREADY_AT_FLOOR") return "Already at the free tier in this model. Verify usage in Billing.";
+  if (!a.profilesToDrop) return "Your count already fits. Check the send allowance and rate in Billing.";
   if (a.verdict === "NO_SAVINGS") return "Hold. The target monthly fee saves nothing.";
   if (a.verdict === "DIY_BETTER") return "Review manually. Gross savings are $19/mo or less.";
   return `${formatCount(a.sendLimit - required)} sends of headroom. Verify fees, exclusions and limits in Billing.`;
@@ -251,16 +306,12 @@ export function parseShopifyPurchasers(ordersCsvText, { asOfMs = Date.now(), pur
   return purchasers;
 }
 
-export function auditProfilesCsv(
-  profilesCsvText,
-  {
+export function auditProfilesCsv(profilesCsvText, options = {}) {
+  const {
     ordersCsvText = "", asOfIso = new Date().toISOString().slice(0, 10),
     inactiveDays = 180, purchaserWindowDays = 90, minAgeDays = 30, ignoreOpens = false,
-    vipTags = [], currentMonthlyFee = null, targetCap = null, targetMonthlyFee = null,
-    plannedMonthlySends = null, renewalDateIso = null, currentPlanCap = null,
-    usedMonthlySends = null, targetSendLimit = null, activeProfiles = null
-  } = {}
-) {
+    vipTags = [], activeProfiles, activeCountSource, sample = false, ...billing
+  } = options;
   const day = parseDateMs(asOfIso);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(asOfIso) || day === null) throw new RangeError("Invalid --as-of date (use YYYY-MM-DD).");
   const asOfMs = day + DAY - 1;
@@ -359,30 +410,41 @@ export function auditProfilesCsv(
   }
 
   const analysis = analyzeTierGap({
-    activeProfiles: activeProfiles ?? exclusions.activeProfiles, currentMonthlyFee, targetCap, targetMonthlyFee,
-    plannedMonthlySends, usedMonthlySends, targetSendLimit,
-    candidateSuppressCount: exclusions.eligibleCandidates, renewalDateIso, currentPlanCap
+    ...billing,
+    activeProfiles: activeProfiles ?? exclusions.activeProfiles,
+    activeCountSource: activeProfiles == null ? "csv_estimate" : activeCountSource,
+    sample: sample || profilesCsvText === SAMPLE_PROFILES_CSV,
+    candidateSuppressCount: exclusions.eligibleCandidates
   });
-  analysis.activeCountSource = activeProfiles == null ? "csv_estimate" : "provided";
   return { asOfIso, options: { inactiveDays, purchaserWindowDays, minAgeDays, ignoreOpens, vipTags: normalizedVip }, exclusions, analysis, candidates };
 }
 
-export function buildRenewalWorksheetMarkdown(a, context = {}) {
+export function formatEvidence(value, source, formatter) {
+  if (value === null) return "Unknown";
+  const label = source === "table" ? "reference table" : source === "entered" ? "entered" : "unknown source";
+  return `${formatter(value)} (${label}, unverified)`;
+}
+
+export function buildRenewalWorksheetMarkdown(analysis, context = {}) {
+  const a = checkedAnalysis(analysis);
   const n = formatCount, usd = formatUsd, m = a.renewalMilestones;
-  const sendCheck = a.verdict === "FORECAST_CONFLICT" ? "Inconsistent forecast" : a.sendLimit === null ? "Confirm contract" : a.withinPlanSendLimit === null ? "Pending forecast" : a.withinPlanSendLimit ? "Within limit" : "Over limit";
+  const sendCheck = a.withinPlanSendLimit === false ? "Over limit"
+    : a.verdict === "FORECAST_CONFLICT" ? "Inconsistent forecast"
+    : a.canReachTarget === true ? "Within limit" : "Unverified";
   const source = context.sourceLabel || "Local CSV + CLI analysis (zero data uploaded)";
   const lines = [
     "# ProfileTrim · Finance + Ops Renewal Worksheet", "",
-    `Input source: ${source}. Amounts in USD.`, "",
+    `Input source: ${source}. Amounts in USD. Verify both quotes in Billing.`, "",
+    ...(a.sample ? ["**The CSV is synthetic. Other entries may be private. Do not use this sample for a billing decision.**", ""] : []),
     "| Billing check | Current | Target |", "| --- | ---: | ---: |",
-    `| Profile cap | ${a.currentCap === null ? "Contracted" : n(a.currentCap)} | ${n(a.targetCap)} |`,
-    `| Monthly fee | ${usd(a.currentMonthlyFee)} | ${usd(a.targetMonthlyFee)} |`, "",
-    `**${n(a.activeProfiles)} active profiles. ${n(a.profilesToDrop)} profiles to trim to reach the target.**`,
-    a.canReachTarget !== true ? "Fee reduction unverified. Check the candidate count and send allowance." :
+    `| Profile cap | ${formatEvidence(a.currentCap, a.currentCapSource, n)} | ${formatEvidence(a.targetCap, a.targetCapSource, n)} |`,
+    `| Monthly fee | ${formatEvidence(a.currentMonthlyFee, a.currentFeeSource, usd)} | ${formatEvidence(a.targetMonthlyFee, a.targetFeeSource, usd)} |`, "",
+    `**${n(a.activeProfiles)} active profiles${a.activeCountSource === "provided" ? "" : " (file estimate)"}. ${n(a.profilesToDrop)} profiles to trim by count alone. Manual review required.**`,
+    a.canReachTarget !== true ? "Fee reduction unverified. Check both rates, the candidate count and send allowance." :
       `Potential gross fee drop: ${usd(a.monthlyDropUsd)}/mo (${usd(a.annualizedDropUsd)}/yr at the same rate).`,
-    `Planned monthly sends: ${a.plannedMonthlySends === null ? "Unknown" : n(a.plannedMonthlySends)}. Already used: ${a.usedMonthlySends == null ? "Unknown" : n(a.usedMonthlySends)}. Target limit: ${a.sendLimit === null ? "Unknown" : n(a.sendLimit)}. ${sendCheck}.`,
+    `Planned monthly sends: ${a.plannedMonthlySends === null ? "Unknown" : n(a.plannedMonthlySends)}. Already used: ${a.usedMonthlySends == null ? "Unknown" : n(a.usedMonthlySends)}. Target limit: ${formatEvidence(a.sendLimit, a.sendLimitSource, n)}. ${sendCheck}.`,
     `Eligible candidates after exclusions: ${a.candidateSuppressCount === null ? "To be reviewed" : n(a.candidateSuppressCount)}.`,
-    decisionText(a), "This is a planning estimate. Confirm actual profile counts, exclusions, rates and send limits before making changes.", ""
+    decision(a), "This is a planning estimate. Confirm actual profile counts, exclusions, rates and send limits before making changes.", ""
   ];
   if (context.exclusions) {
     const ex = context.exclusions;

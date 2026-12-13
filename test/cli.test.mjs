@@ -3,15 +3,17 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { SAMPLE_ORDERS_CSV, SAMPLE_PROFILES_CSV, analyzeTierGap, auditProfilesCsv, parseCsv, decisionText, buildRenewalWorksheetMarkdown } from "../src/index.mjs";
 
-const ROOT = resolve(import.meta.dirname, "..");
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 test("2026 Klaviyo tier math: 52,400 active profiles drops 2,400 to save $70/mo ($840/yr)", () => {
   const res = analyzeTierGap({
-    activeProfiles: 52400,
-    plannedMonthlySends: 420000,
+    activeProfiles: 52400, currentPlanCap: 55000, currentMonthlyFee: 790,
+    targetCap: 50000, targetMonthlyFee: 720, targetSendLimit: 500000,
+    plannedMonthlySends: 420000, usedMonthlySends: 0, candidateSuppressCount: 2400,
     renewalDateIso: "2026-12-28"
   });
   assert.equal(res.currentCap, 55000);
@@ -23,8 +25,10 @@ test("2026 Klaviyo tier math: 52,400 active profiles drops 2,400 to save $70/mo 
   assert.equal(res.annualizedDropUsd, 840);
   assert.equal(res.sendLimit, 500000);
   assert.equal(res.withinPlanSendLimit, true);
-  assert.equal(res.verdict, "REVIEW_INPUTS");
-  assert.match(decisionText(res), /eligible profiles/);
+  assert.equal(res.verdict, "READY_FOR_REVIEW");
+  const pending = analyzeTierGap({...res, candidateSuppressCount:null, targetSendLimit:500000});
+  assert.equal(pending.verdict, "REVIEW_INPUTS");
+  assert.match(decisionText(pending), /eligible profiles/);
   assert.deepEqual(res.renewalMilestones, {
     previewIso: "2026-12-21",
     approvalIso: "2026-12-23",
@@ -33,13 +37,14 @@ test("2026 Klaviyo tier math: 52,400 active profiles drops 2,400 to save $70/mo 
 });
 
 test("Free tier floor (250 profiles / 500 sends) and SEND_CAPPED guard", () => {
-  const freeFloor = analyzeTierGap({ activeProfiles: 180, plannedMonthlySends: 400 });
+  const freeFloor = analyzeTierGap({ activeProfiles: 180, plannedMonthlySends: 400, currentPlanCap: 250,
+    currentMonthlyFee: 0, targetCap: 250, targetMonthlyFee: 0, targetSendLimit: 500, usedMonthlySends: 0 });
   assert.equal(freeFloor.currentCap, 250);
   assert.equal(freeFloor.currentMonthlyFee, 0);
   assert.equal(freeFloor.sendLimit, 500);
   assert.equal(freeFloor.verdict, "ALREADY_AT_FLOOR");
 
-  const capped = analyzeTierGap({ activeProfiles: 52400, plannedMonthlySends: 540000 });
+  const capped = analyzeTierGap({ activeProfiles: 52400, plannedMonthlySends: 540000, targetSendLimit: 500000 });
   assert.equal(capped.withinPlanSendLimit, false);
   assert.equal(capped.verdict, "SEND_CAPPED");
 });
@@ -51,7 +56,7 @@ test("Honest DIY_BETTER verdict when monthly drop is <= $19/mo", () => {
     targetCap: 500,
     targetMonthlyFee: 20,
     candidateSuppressCount: 450,
-    plannedMonthlySends: 4000
+    plannedMonthlySends: 4000, usedMonthlySends: 0, targetSendLimit: 5000
   });
   assert.equal(res.monthlyDropUsd, 10);
   assert.equal(res.verdict, "DIY_BETTER");
@@ -156,7 +161,8 @@ test("Privacy guarantee: zero network imports or fetch calls in bin/ or src/", (
 });
 
 test("shortfall, missing data and exhausted allowances override fee savings", () => {
-  const full = {activeProfiles: 52400, plannedMonthlySends: 420000, candidateSuppressCount: 2400};
+  const full = {activeProfiles: 52400, plannedMonthlySends: 420000, candidateSuppressCount: 2400,
+    currentMonthlyFee: 790, targetMonthlyFee: 720, targetCap: 50000, targetSendLimit: 500000, usedMonthlySends: 0};
   for (const [changes, verdict, reachable] of [
     [{candidateSuppressCount: 300}, "INSUFFICIENT_CANDIDATES", false],
     [{candidateSuppressCount: 0}, "INSUFFICIENT_CANDIDATES", false],
@@ -164,7 +170,7 @@ test("shortfall, missing data and exhausted allowances override fee savings", ()
     [{plannedMonthlySends: null}, "REVIEW_INPUTS", null],
     [{plannedMonthlySends: 500001}, "SEND_CAPPED", false],
     [{usedMonthlySends: 500001}, "SEND_CAPPED", false],
-    [{targetCap: 50001, targetMonthlyFee: 700}, "REVIEW_INPUTS", null],
+    [{targetCap: 50001, targetMonthlyFee: 700, targetSendLimit: null}, "REVIEW_INPUTS", null],
     [{targetCap: 50001, targetMonthlyFee: 700, targetSendLimit: 390000}, "SEND_CAPPED", false],
     [{}, "READY_FOR_REVIEW", true]
   ]) {
@@ -174,7 +180,7 @@ test("shortfall, missing data and exhausted allowances override fee savings", ()
     assert.ok(decisionText(a).length);
   }
   assert.match(decisionText(analyzeTierGap({...full, candidateSuppressCount: 300})), /2,100 more/);
-  const free = analyzeTierGap({activeProfiles: 400, candidateSuppressCount: 150, plannedMonthlySends: 501});
+  const free = analyzeTierGap({activeProfiles: 400, candidateSuppressCount: 150, plannedMonthlySends: 501, targetSendLimit: 500});
   assert.deepEqual([free.sendCapSafe, free.withinPlanSendLimit, free.canReachTarget], [false,false,false]);
   assert.throws(() => analyzeTierGap({...full, candidateSuppressCount: 52401}), /exceed/);
 });

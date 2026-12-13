@@ -10,11 +10,12 @@ import {
   buildRenewalWorksheetMarkdown,
   decisionText,
   formatCount,
+  formatEvidence,
   formatUsd,
   toCsv
 } from "../src/index.mjs";
 
-const VERSION = "2.0.1";
+const VERSION = "2.0.2";
 
 function printHelp() {
   console.log(`profiletrim v${VERSION} — local Klaviyo tier estimate and profile review
@@ -34,15 +35,18 @@ COMMANDS:
            review plus a Finance/Ops renewal worksheet.
 
 TIER AND AUDIT OPTIONS:
+  A positive review requires a Billing count, quoted target cap and send limit,
+  both fees, actual usage, full-cycle forecast and enough reviewed candidates.
+  Reference prices and file counts alone cannot establish plan fit.
   --active <n>                Billing count. Required for tier, overrides the CSV estimate for audit
   --sends <n>                 Planned monthly sends, including sends already used
   --used-sends <n>            Sends already used this cycle
-  --target-send-limit <n>     Target plan send allowance (required for custom tiers)
+  --target-send-limit <n>     Quoted send allowance for this target, including free tiers
   --candidates <n>            Reviewed eligible profile count (tier only)
   --current-plan-cap <n>      Override current contracted profile tier cap
-  --current-fee <usd>         Override current contracted monthly USD fee
-  --target-cap <n>            Override target lower profile tier cap
-  --target-fee <usd>          Override target lower monthly USD fee
+  --current-fee <usd>         Current monthly USD charge from Billing
+  --target-cap <n>            Quoted target profile cap
+  --target-fee <usd>          Quoted target monthly USD fee
   --renewal-date <YYYY-MM-DD> Billing renewal date (computes T-7, T-5, T-48h schedule)
   --out-worksheet <file.md>   Write Two-Person Finance + Ops Renewal Worksheet Markdown
   --json                      Emit machine-readable JSON to stdout
@@ -61,7 +65,9 @@ AUDIT OPTIONS:
 
 EXAMPLES:
   profiletrim portfolio --sample
-  profiletrim tier --active 52400 --sends 420000 --candidates 300 --renewal-date 2026-12-28
+  profiletrim tier --active 52400 --sends 420000 --used-sends 60000 --candidates 300 \\
+    --current-plan-cap 55000 --current-fee 790 --target-cap 50000 \\
+    --target-fee 720 --target-send-limit 500000 --renewal-date 2026-12-28
   profiletrim audit --profiles profiles.csv \\
     --orders orders.csv --ignore-opens \\
     --out-suppress ./review.csv --out-worksheet ./renewal-worksheet.md
@@ -136,13 +142,15 @@ function renderSummary(analysis, exclusions = null) {
     "",
     "ProfileTrim · 2026 Klaviyo Billing Tier Audit (100% Local)",
     "──────────────────────────────────────────────────────────",
+    ...(analysis.sample ? ["The CSV is synthetic. Other entries may be private. Do not use this sample for a billing decision."] : []),
     `Active profiles:         ${formatCount(analysis.activeProfiles)}${analysis.activeCountSource === "csv_estimate" ? " (file estimate, verify in Billing)" : ""}`,
-    `Current plan cap / fee:  ${analysis.currentCap === null ? "Contracted" : formatCount(analysis.currentCap)} profiles · ${formatUsd(analysis.currentMonthlyFee)}/mo`,
-    `Target plan cap / fee:   ${formatCount(analysis.targetCap)} profiles · ${formatUsd(analysis.targetMonthlyFee)}/mo`,
-    `Profiles to trim:        ${formatCount(analysis.profilesToDrop)}`,
+    `Current plan cap / fee:  ${formatEvidence(analysis.currentCap, analysis.currentCapSource, formatCount)} profiles · ${formatEvidence(analysis.currentMonthlyFee, analysis.currentFeeSource, formatUsd)}/mo`,
+    `Target plan cap / fee:   ${formatEvidence(analysis.targetCap, analysis.targetCapSource, formatCount)} profiles · ${formatEvidence(analysis.targetMonthlyFee, analysis.targetFeeSource, formatUsd)}/mo`,
+    `Profiles to trim:        ${formatCount(analysis.profilesToDrop)} by count alone. Manual review required.`,
     analysis.canReachTarget !== true ? "Gross monthly fee drop:  Unverified" :
       `Gross monthly fee drop:  ${formatUsd(analysis.monthlyDropUsd)}/mo (${formatUsd(analysis.annualizedDropUsd)}/yr)`,
-    `Target monthly send cap: ${analysis.sendLimit === null ? "Unknown, check contract" : formatCount(analysis.sendLimit)}${analysis.plannedMonthlySends !== null ? ` (planned: ${formatCount(analysis.plannedMonthlySends)})` : ""}`,
+    `Target monthly send cap: ${formatEvidence(analysis.sendLimit, analysis.sendLimitSource, formatCount)}`,
+    `Used / forecast:         ${analysis.usedMonthlySends === null ? "Unknown" : formatCount(analysis.usedMonthlySends)} / ${analysis.plannedMonthlySends === null ? "Unknown" : formatCount(analysis.plannedMonthlySends)}`,
     `Verdict:                 ${analysis.verdict} — ${decisionText(analysis)}`
   ];
 
@@ -271,7 +279,7 @@ function main() {
       : undefined;
 
     const result = auditProfilesCsv(profilesCsvText, {
-      ordersCsvText,
+      sample: Boolean(flags.sample), ordersCsvText,
       activeProfiles: flags.active ?? null,
       asOfIso: flags["as-of"] || new Date().toISOString().slice(0, 10),
       inactiveDays: parsePositiveInt(flags["inactive-days"], "inactive-days", 180),
@@ -296,7 +304,7 @@ function main() {
 
     if (flags["out-worksheet"]) {
       const md = buildRenewalWorksheetMarkdown(result.analysis, {
-        sourceLabel: flags.sample ? "Synthetic local sample" : flags.orders
+        sourceLabel: flags.sample ? "Synthetic candidate CSV with optional private inputs" : flags.orders
           ? "Local Klaviyo profiles CSV + Shopify orders CSV (zero data uploaded)"
           : "Local Klaviyo profiles CSV (zero data uploaded)",
         exclusions: result.exclusions
